@@ -1,0 +1,127 @@
+name: Sandbox CI (runsc)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sandbox-ci.yml'
+      - '.dockerignore'
+      - 'arena/**'
+      - 'deploy/Dockerfile'
+      - 'examples/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  runsc:
+    name: Production sandbox (Ubuntu 24.04, Docker/runsc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ARENA_RUNSC_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install gVisor from its signed release APT repository
+        shell: bash
+        run: |
+          mkdir -p sandbox-ci-results
+          {
+            # https://gvisor.dev/docs/user_guide/install/#install-from-an-apt-repository
+            curl --fail --show-error --silent --location --retry 3 https://gvisor.dev/archive.key \
+              | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+            printf 'deb [arch=%s signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main\n' \
+              "$(dpkg --print-architecture)" | sudo tee /etc/apt/sources.list.d/gvisor.list
+            # Limit updates and installation to the signed gVisor repository; the Ubuntu runner
+            # already supplies curl, gpg, Docker and the archive transport dependencies.
+            sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/gvisor.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update
+            sudo apt-get install -y --no-install-recommends runsc
+            # https://gvisor.dev/docs/user_guide/quick_start/docker/
+            sudo runsc install
+            sudo systemctl restart docker
+            runsc --version
+            dpkg-query -W runsc
+            uname -srmo
+            lscpu | grep -E '^CPU\(s\):|^Architecture:'
+            free -h
+            docker version
+            docker info --format 'Runtimes={{json .Runtimes}} CgroupDriver={{.CgroupDriver}} CgroupVersion={{.CgroupVersion}}'
+            docker info --format '{{json .Runtimes}}' | python -c 'import json,sys; assert "runsc" in json.load(sys.stdin), "runsc not registered"'
+          } 2>&1 | tee sandbox-ci-results/runtime.txt
+      - name: Build and pin the production guest image
+        shell: bash
+        run: |
+          { time docker build --pull -f deploy/Dockerfile -t strategy-arena-sandbox-ci .; } 2>&1 | tee sandbox-ci-results/build.txt
+          image=$(docker image inspect --format '{{.Id}}' strategy-arena-sandbox-ci)
+          [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'ARENA_SANDBOX_IMAGE=%s\n' "$image" | tee -a "$GITHUB_ENV" sandbox-ci-results/image.txt
+      - name: Run the production self-check
+        shell: bash
+        run: python -m arena.sandbox_check 2>&1 | tee sandbox-ci-results/self-check.txt
+      - name: Execute every production sandbox test; any skip is a failure
+        shell: bash
+        run: |
+          { time python - <<'PY'
+          import sys
+          import unittest
+          suite=unittest.defaultTestLoader.loadTestsFromName('tests.test_runsc')
+          expected=suite.countTestCases()
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          if expected == 0 or result.testsRun != expected or result.skipped:
+              print('Production suite incomplete or skipped',file=sys.stderr)
+              sys.exit(1)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
+          } 2>&1 | tee sandbox-ci-results/tests.txt
+      - name: Small runsc benchmark (heavy, 4 teams, 1 seed)
+        shell: bash
+        run: python -m tests.benchmark --mode runsc --profile heavy --groups 4 --rounds 1 --seeds 1 --parallel 1 --cap 4 | tee sandbox-ci-results/small.json
+      - name: Moderate runsc benchmark (mixed, 16 teams, 2 seeds)
+        shell: bash
+        run: python -m tests.benchmark --mode runsc --profile mixed --groups 16 --rounds 2 --seeds 2 --parallel 2 --cap 16 | tee sandbox-ci-results/moderate.json
+      - name: Verify no Arena guests remain
+        shell: bash
+        run: |
+          remaining=$(docker ps -aq --filter 'label=io.strategy-arena.role=guest')
+          if [[ -n "$remaining" ]]; then
+            docker ps -a --filter 'label=io.strategy-arena.role=guest'
+            exit 1
+          fi
+      - name: Publish test and benchmark evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p sandbox-ci-results
+          {
+            printf '## Production sandbox CI\n\n'
+            for f in runtime image self-check tests small moderate; do
+              path="sandbox-ci-results/$f.txt"
+              [[ -s "$path" ]] || path="sandbox-ci-results/$f.json"
+              if [[ -s "$path" ]]; then
+                printf '### %s\n\n```text\n' "$f"
+                tail -45 "$path"
+                printf '```\n\n'
+              else
+                printf -- '- %s: no result recorded (not a pass).\n' "$f"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect Docker service diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          sudo journalctl --no-pager -u docker -n 160 > sandbox-ci-results/docker-service.txt || true
+          docker ps -a --filter 'label=io.strategy-arena.role=guest' > sandbox-ci-results/remaining-guests.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sandbox-ci-evidence
+          path: sandbox-ci-results/
+          retention-days: 14

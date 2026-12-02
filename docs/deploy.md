@@ -32,3 +32,16 @@
 ## 上线闸门
 
 在独立托管方真实主机执行 `ARENA_RUNSC_TESTS=1 python -m unittest tests.test_runsc -v`，并用 `python -m tests.benchmark --mode runsc --profile mixed --groups 47 --rounds 8 --seeds 5 --parallel 1` 实测，先评估资源余量再提高并行度。验证 TLS、资源配额、隔离和签名；带真实的合规慢策略抽样压测，演练主机重启、备份删除与旧冻结场次恢复。确认课程组许可再开放。开发/CI 跳过的 runsc 测试不是已通过的上线凭证。
+
+### 生产自检与 CI
+
+用**实际评测服务账号**在可信主机运行（不需要提交策略或启动联赛）：
+
+```sh
+ARENA_SANDBOX_IMAGE=sha256:<已构建的64位镜像ID> python -m arena.sandbox_check
+# 添加 --json 取得 code、stage、message、exit_code
+```
+
+此命令不会拉取镜像、修改 Docker 配置或降级。它检查 daemon 与权限、runsc 注册指向、本地 digest 镜像和真实生产命令的握手、参考决策与清理。退出码 `10–12` 区分 CLI 未安装、权限和 daemon 不可访问；`20–21` 区分 runsc 未注册或配置不符；`30–32` 区分镜像未固定、缺失或查询失败；`40–43` 区分容器启动失败、镜像握手版本不匹配、决策和清理失败。只有退出码 `0` 代表该主机的自检通过。对镜像版本不匹配应重建并重新固定 digest，不修改握手检查。
+
+[独立 Sandbox CI](https://github.com/Tideskr/Strategy-Arena/actions/workflows/sandbox-ci.yml) 在 GitHub Ubuntu 24.04 runner 上，按 gVisor [官方安装文档](https://gvisor.dev/docs/user_guide/install/) 从签名 APT 仓库安装稳定版 runsc，并使用项目实际生产镜像和参数。它拒绝跳过任何生产测试，使用公开合成策略进行 4 组重型和 16 组双种子混合压测。Actions 摘要和 `sandbox-ci-evidence` artifact 记录实测证据。该运行不读取生产秘钥或真实提交；也不等同于目标评测主机已通过容量验收。
