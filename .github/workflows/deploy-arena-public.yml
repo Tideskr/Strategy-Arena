@@ -1,0 +1,64 @@
+name: Deploy Arena public site
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arena-public
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    environment: arena-public
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Confirm this is still the latest main commit
+        id: revision
+        run: |
+          main_sha=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [ "$(git rev-parse HEAD)" = "$main_sha" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.revision.outputs.publish == 'true'
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Check the public application
+        if: steps.revision.outputs.publish == 'true'
+        working-directory: web
+        run: |
+          npm ci
+          npm run check
+          npm test
+      - name: Apply D1 migrations and deploy the Worker
+        if: steps.revision.outputs.publish == 'true'
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ARENA_D1_ID: ${{ vars.ARENA_D1_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: node ../deploy/publish-arena-worker.mjs
+      - name: Check the live leaderboard API
+        if: steps.revision.outputs.publish == 'true'
+        run: curl --fail --silent --show-error --max-time 20 https://arena.skr.moe/api/league >/dev/null
