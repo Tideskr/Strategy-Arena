@@ -44,7 +44,9 @@ jobs:
             sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/gvisor.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update
             sudo apt-get install -y --no-install-recommends runsc
             # https://gvisor.dev/docs/user_guide/quick_start/docker/
-            sudo runsc install
+            # Host debug logs are enabled only on this disposable synthetic CI runner.
+            sudo install -d -m 0700 /tmp/arena-runsc-debug
+            sudo runsc install -- --debug --debug-log=/tmp/arena-runsc-debug/ --panic-log=/tmp/arena-runsc-debug/
             sudo systemctl restart docker
             runsc --version
             dpkg-query -W runsc
@@ -52,7 +54,7 @@ jobs:
             lscpu | grep -E '^CPU\(s\):|^Architecture:'
             free -h
             docker version
-            docker info --format 'Runtimes={{json .Runtimes}} CgroupDriver={{.CgroupDriver}} CgroupVersion={{.CgroupVersion}}'
+            docker info --format 'CgroupDriver={{.CgroupDriver}} CgroupVersion={{.CgroupVersion}}'
             docker info --format '{{json .Runtimes}}' | python -c 'import json,sys; assert "runsc" in json.load(sys.stdin), "runsc not registered"'
           } 2>&1 | tee sandbox-ci-results/runtime.txt
       - name: Build and pin the production guest image
@@ -82,10 +84,10 @@ jobs:
           } 2>&1 | tee sandbox-ci-results/tests.txt
       - name: Small runsc benchmark (heavy, 4 teams, 1 seed)
         shell: bash
-        run: python -m tests.benchmark --mode runsc --profile heavy --groups 4 --rounds 1 --seeds 1 --parallel 1 --cap 4 | tee sandbox-ci-results/small.json
+        run: python -m tests.benchmark --mode runsc --profile heavy --groups 4 --rounds 1 --seeds 1 --parallel 1 --cap 4 --docker-stats-interval 0.5 --require-docker-stats | tee sandbox-ci-results/small.json
       - name: Moderate runsc benchmark (mixed, 16 teams, 2 seeds)
         shell: bash
-        run: python -m tests.benchmark --mode runsc --profile mixed --groups 16 --rounds 2 --seeds 2 --parallel 2 --cap 16 | tee sandbox-ci-results/moderate.json
+        run: python -m tests.benchmark --mode runsc --profile mixed --groups 16 --rounds 2 --seeds 2 --parallel 2 --cap 16 --docker-stats-interval 2 --require-docker-stats | tee sandbox-ci-results/moderate.json
       - name: Verify no Arena guests remain
         shell: bash
         run: |
@@ -118,6 +120,11 @@ jobs:
         shell: bash
         run: |
           sudo journalctl --no-pager -u docker -n 160 > sandbox-ci-results/docker-service.txt || true
+          sudo journalctl --no-pager -k -n 120 > sandbox-ci-results/kernel.txt || true
+          if sudo test -d /tmp/arena-runsc-debug; then
+            sudo tar -czf - -C /tmp arena-runsc-debug > sandbox-ci-results/runsc-debug.tgz
+            sudo grep -Eri 'panic|fatal|segmentation|killed|denied|invalid argument' /tmp/arena-runsc-debug | tail -35 || true
+          fi
           docker ps -a --filter 'label=io.strategy-arena.role=guest' > sandbox-ci-results/remaining-guests.txt || true
       - uses: actions/upload-artifact@v4
         if: always()
