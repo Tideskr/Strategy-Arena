@@ -1,19 +1,34 @@
 # 独立部署
 
-请先阅读 SECURITY.md。以下步骤由**真实控制对应服务的人员**执行，不是在参赛开发者机器上部署。默认未部署生产。
+请先阅读 [SECURITY.md](../SECURITY.md)。以下步骤由**真实控制对应服务的人员**执行，不是在参赛开发者机器上部署。代码仓库和 CI 不部署生产。
 
-## 公开方
+## 可信托管方：密钥与主机
 
-1. 在 web/ 执行 npm ci，再用 `npx wrangler d1 create strategy-arena` 创建 D1，把返回 ID 填入 wrangler.jsonc。
-2. `npx wrangler d1 migrations apply DB --remote`；`npx wrangler secret put ARENA_PUBLISH_TOKEN` 设置独立高熵令牌（≥32 字符，仅可信发布方和公开镜像需要）；`npx wrangler deploy`。
-3. 用独立地区访问成品公开 URL，确认只有榜单、没有上传或认证入口。封禁不需要的 Worker 路由和账号权限，保留可审核的部署记录。参考 [Cloudflare 本地开发文档](https://developers.cloudflare.com/workers/local-development/) 和 [Wrangler 配置](https://developers.cloudflare.com/workers/wrangler/configuration/)。
+1. 在专用 Linux 主机安装 Python 3.12、OpenSSL 3、Docker 和经过验收的 runsc。按 [gVisor 官方 Docker 指南](https://gvisor.dev/docs/user_guide/quick_start/docker/) 注册 runsc。不要让参赛者访问 Docker、数据目录或主机。Docker 权限接近宿主机管理权限。
+2. 在可信主机、以发布服务能读取的身份，生成签名私钥。下面文件需为 0600，所在目录也要限制访问。示例中的 `/etc/strategy-arena` 需由部署管理员创建并设好权限：
 
-## 可信托管方
+   ```sh
+   (umask 077; openssl genpkey -algorithm Ed25519 -out /etc/strategy-arena/standings-ed25519.pem)
+   python -m arena.signing public-key /etc/strategy-arena/standings-ed25519.pem > arena-public-key.json
+   ```
 
-1. 在不托管其他敏感工作的专用 Linux 主机安装 Python 3.12、Docker、经测试的 runsc，参见 [gVisor Docker 官方文档](https://gvisor.dev/docs/user_guide/quick_start/docker/)。配置 Docker 的 runsc 运行时，确认不会退回默认运行时。镜像在经审核的构建机上构建：`docker build -f deploy/Dockerfile -t strategy-arena-guest .`。使用 `docker image inspect --format '{{.Id}}' strategy-arena-guest` 的结果作为本地不可变 ID；也可部署经审计的镜像仓库 digest。记录基镜像 digest、Python 补丁版本和部署 Git SHA，生产可用明确的 FROM digest 构建。关闭对不受信任账户开放的 Docker socket；服务账户若有 Docker 权限，按取得宿主高权限对待。
-2. 把仓库以只读发布形式放在 /opt/strategy-arena，建立专用运行账户 arena 和 owner-only 的 /var/lib/strategy-arena。复制 .env.example 字段到 /etc/strategy-arena.env，设置文件权限 0600，配置私库、正式镜像 ID、提交 SHA、Worker HTTPS 域名和发布令牌；**不要设置 ARENA_DEMO=1**。生产建议先用 1 个种子进程压测，再按总 CPU/内存选择并发，最多 5；每个活跃种子会复用至多 52 个隔离容器。启动前测量实际 Docker/runsc RSS 和吞吐，不要使用本地 Demo 数据代替。
-3. 按套用 deploy/ 里的 systemd 单元，检查 Python 路径与目录。启动 `strategy-arena-api.service` 和 `strategy-arena-tick.timer`。系统时钟同步，API/TLS 网关保持在同一可信管理域。网关建议配置 36 KiB 请求体上限、连接数/请求速率、上传请求缓冲、维护证书，禁止记录 Authorization、请求体与响应体。使用示例 Nginx 配置时替换域名和证书路径。
-4. 通过独立渠道把准确 HTTPS 域名、公布的数据保留期限和一组一枚的邀请发给参与者。可信方用 `python -m arena.scheduler invite 1` 等命令生成邀请，`status` 查看恢复/种子完成状态，`configure deploy/league.example.json` 设定未来联赛。部署新版本应避开未完成场次；旧场次需旧版评测器、镜像和冻结配置，否则推迟，不混用版本。
-5. 上线闸门：用实际托管环境执行 runsc 测试与全量压测；验证 TLS、软硬件资源上限、禁网、错误日志过滤、反向代理不记录源码，确认异常退出后没有残留容器，演练中断恢复、备份与删除，核实课程组许可。常规监控宿主容量、时间同步和队列进度。若 Docker 故障，先停评测服务，再按 arena- 前缀清理确认属于本系统的孤儿容器，不要删除其他容器。
+   独立渠道发布 **公钥 JSON 及 key_id 指纹**。私钥留在可信主机，不能上传到 Cloudflare、Git、项目附件或容器镜像。把 [signing.env.example](../deploy/signing.env.example) 安装为 owner-only 的 `/etc/strategy-arena-signing.env`，供发布进程读取。镜像同步令牌与签名钥是两回事。
+3. 在可信构建机重建本版来宾（旧来宾握手会拒绝）：`docker build -f deploy/Dockerfile -t strategy-arena-guest .`。用 `docker image inspect --format '{{.Id}}' strategy-arena-guest` 得到固定镜像 ID，或指定经审计的仓库 digest。记录基镜像摘要、Python 补丁版本和部署提交；部署新版本前，先让旧版完成已冻结场次，不在运行中换引擎/镜像。
 
-CI 不部署、不会接触课程参赛代码。实际生产可信隔离和容量仍需托管方在目标环境验收。
+## 公开方：Worker 与 D1
+
+1. 在 web/ 执行 npm ci，再执行 `npx wrangler d1 create strategy-arena`，把返回 ID 填入 wrangler.jsonc；已有 D1 沿用数据库。运行 `npx wrangler d1 migrations apply DB --remote`。
+2. 用 `npx wrangler secret put ARENA_PUBLISH_TOKEN` 设置独立高熵同步令牌（≥32 字符），只与可信发布方共享。`ARENA_SIGNING_PUBLIC_KEYS` 填公钥 JSON 的 **spki** 字段（无需任何私钥），支持逗号分隔、最多 8 把可信公钥，可作为 Worker 配置变量或由 Wrangler 同名 secret 注入。执行 `npx wrangler deploy`。缺可信公钥或签名错误时不会接受新榜单。
+3. 确认域名只提供公开榜单及签名下载，没有上传源码或小组认证入口。测试用独立取得的公钥和下载文件验证真实场次。换钥时先独立分发新公钥，再给 Worker 加新 pin，等旧钥待发布场次完成后切换签名钥；为展示旧签名榜单保留旧公钥。不要改已发布日或补签 v1 历史。参考 [Cloudflare Workers 本地开发](https://developers.cloudflare.com/workers/local-development/)。
+
+## 运行与容量
+
+1. 把发布提交放入只读代码目录 `/opt/strategy-arena`，建立专用服务账户 `arena` 和 owner-only 的 `/var/lib/strategy-arena`。参照 `.env.example` 配置权限 0600 的 `/etc/strategy-arena.env`：私库、固定镜像、提交 SHA、Worker HTTPS 域名及发布令牌。**生产禁止 ARENA_DEMO=1**。已包含的 systemd 配置只给发布服务读取签名环境文件，API/评测服务不需要这些凭据；这不意味着对同一宿主账户或宿主管理员有额外隔离。
+2. 安装 deploy/ 中的 systemd 单元，检查 Python 解释器路径，启动 `strategy-arena-api.service`，并启用 `strategy-arena-tick.timer` 和 `strategy-arena-worker.timer`。前者每分钟第 0 秒做冻结/发布，后者第 15 秒独立启动/恢复评测。北京时间 00:01 前不评测，08:00 前不发布总榜。发布每次最多尝试三个镜像请求；其事务锁不覆盖签名或网络。用 Nginx 示例配置可信 TLS、36 KiB 请求上限、连接数/请求速率、缓冲；检查网关不会记录 Authorization、请求体或策略文件。
+3. 可信方签发一组一枚的邀请，通过独立渠道公布 HTTPS 域名及保留政策。用 `python -m arena.scheduler status` 看进度，`configure deploy/league.example.json` 配置未来联赛。两角色分别持锁。正常检查点间隔 `ARENA_CHECKPOINT_MATCHES=16` 场（可设 1–128），可恢复到最近完整对局。运行异常捕获时尝试保存最后一场完整比赛；强杀后最多重放 15 场已完成对局和一场正在进行的对局（默认）。回退不重打已记账的种子。
+4. 先用 `ARENA_PARALLEL=1`，`ARENA_MAX_LIVE_GUESTS=52`（每种子上限，容器按需启动）。优先减种子并行度，再考虑降低来宾上限；上限太低在洗牌赛程会大幅增加冷启动。见 [实测数据](performance.md)。容量估计需另为验证、Docker/runsc 进程和系统留余量，与本地 IPC 测到的 RSS 不同。
+5. Docker 重启或强杀后，评测器如果发现有本部署标记的容器将拒绝启动新批次，但不影响时钟/公开服务。独立运维先停评测 timer 和服务，检查来源和 `io.strategy-arena.eval-scope` 标签，只清理已确认的孤儿，确认无运行任务后再恢复。不要批量清理不属于本部署的容器。
+
+## 上线闸门
+
+在独立托管方真实主机执行 `ARENA_RUNSC_TESTS=1 python -m unittest tests.test_runsc -v`，并用 `python -m tests.benchmark --mode runsc --profile mixed --groups 47 --rounds 8 --seeds 5 --parallel 1` 实测，先评估资源余量再提高并行度。验证 TLS、资源配额、隔离和签名；带真实的合规慢策略抽样压测，演练主机重启、备份删除与旧冻结场次恢复。确认课程组许可再开放。开发/CI 跳过的 runsc 测试不是已通过的上线凭证。

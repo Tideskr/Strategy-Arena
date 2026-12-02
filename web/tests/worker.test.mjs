@@ -32,3 +32,34 @@ test('running or waiting without published result appears delayed after release'
   a.equal(visible({...s,status:'running'},release).status,'delayed');
   a.equal(visible({...s,status:'waiting'},release-1).status,'waiting');
 });
+
+test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifest together',async()=>{
+  const {verifySigned}=await import('../src/index.ts');
+  const {generateKeyPairSync,createHash,sign}=await import('node:crypto');
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const der=publicKey.export({format:'der',type:'spki'});
+  const pin=der.toString('base64url');
+  const payload={...base,protocol:'strategy-arena/v2',manifest:{
+    rules_version:'arena-rules-2',evaluator_sha256:'a'.repeat(64),sandbox_sha256:null,execution_mode:'demo',
+    baselines:{},games_per_group:8,total_matches:8,schedule:'shuffle',history:'immediate',sampling:'match',
+    mask_probability:'0.2',timeout_ms:500,error_limit:3
+  }};
+  const seal=o=>{
+    const bytes=Buffer.from(JSON.stringify(o));
+    return {algorithm:'Ed25519',key_id:createHash('sha256').update(der).digest('hex'),
+      payload:bytes.toString('base64url'),signature:sign(null,bytes,privateKey).toString('base64url')};
+  };
+  const proof=seal(payload);
+  const verified=await verifySigned(proof,release,pin);
+  a.equal(verified.manifest.games_per_group,8);
+  a.deepEqual(verified.proof,proof);
+  a.equal(await verifySigned(proof,release-1,pin),null);
+  a.equal(await verifySigned(proof,release,undefined),null);
+  const otherDer=generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64url');
+  a.equal(await verifySigned(proof,release,otherDer),null);
+  a.ok(await verifySigned(proof,release,otherDer+','+pin));
+  a.equal(await verifySigned({...proof,payload:seal({...payload,groups:1}).payload},release,pin),null);
+  a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,games_per_group:9}}),release,pin),null);
+  a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,sources:['private']}}),release,pin),null);
+  a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,mask_probability:'0.01e-10'}}),release,pin)!==null,true);
+});

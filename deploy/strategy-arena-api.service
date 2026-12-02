@@ -7,6 +7,7 @@ Requires=docker.service
 User=arena
 WorkingDirectory=/opt/strategy-arena
 EnvironmentFile=/etc/strategy-arena.env
+UnsetEnvironment=ARENA_SIGNING_KEY ARENA_PUBLISH_TOKEN
 ExecStart=/usr/bin/python3.12 -m arena.api
 Restart=on-failure
 UMask=0077

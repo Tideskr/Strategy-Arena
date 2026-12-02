@@ -4,17 +4,34 @@ from datetime import date, timedelta
 import fcntl
 import json
 import os
+from pathlib import Path
 import platform
 import sys
 import urllib.request
 from urllib.parse import urlsplit
 
 from .engine import DEFAULT, config_of, rank, run
-from .sandbox import EXAMPLES, Guest, preflight
+from .pool import GuestPool
+from .sandbox import EXAMPLES, Guest, SandboxUnavailable, preflight, verify_evaluator_clear
 from .store import Store, cutoff, day_at, digest, dump, now
 
+def _int_setting(name, default, low, high):
+    try:
+        val=int(os.environ.get(name,default))
+    except ValueError:
+        raise ValueError(f'{name} must be an integer') from None
+    if not low <= val <= high:
+        raise ValueError(f'{name} must be {low}..{high}')
+    return val
+
+def eval_scope(path):
+    return digest(os.fsencode(Path(path).resolve()))[:24]
+
 def seed_job(path, m, idx, demo, deadline):
-    with Store(path).tx() as db:
+    if deadline is not None and now()>=deadline:
+        raise TimeoutError('lease window ended')
+    store=Store(path)
+    with store.tx() as db:
         row=db.execute('SELECT state,result FROM seeds WHERE day=? AND idx=?',(m['day'],idx)).fetchone()
         if row['result']:
             return json.loads(row['result'])
@@ -28,34 +45,49 @@ def seed_job(path, m, idx, demo, deadline):
                 src=row[0] if row else None
             if src is None or digest(src)!=meta['sha256']:
                 raise RuntimeError('frozen source integrity failure')
-            guests[int(p)] = Guest(src,demo)
-    def checkpoint(state):
-        with Store(path).tx(True) as db:
-            db.execute('UPDATE seeds SET state=? WHERE day=? AND idx=?',(dump(state),m['day'],idx))
+            guests[int(p)] = Guest(src,demo,scope=None if demo else eval_scope(path))
+    live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,52)
+    batch=_int_setting('ARENA_CHECKPOINT_MATCHES',16,1,128)
+    pool=GuestPool(guests,live)
+    def snapshot(column, value):
+        # Only this evaluator writes checkpoints. The control loop may
+        # independently expire old days while a worker is unwinding.
+        with store.tx(True) as db:
+            field='state=?' if column=='state' else 'state=NULL,result=?'
+            cur=db.execute(f"""UPDATE seeds SET {field} WHERE day=? AND idx=?
+                AND EXISTS (SELECT 1 FROM runs WHERE day=? AND status='running')""",
+                (dump(value),m['day'],idx,m['day']))
+            if cur.rowcount != 1:
+                raise TimeoutError('run no longer active')
     def call(i,a,seed):
         if deadline is not None and now()>=deadline:
             raise TimeoutError('lease window ended')
-        return guests[i].call(a,seed)
+        return pool.call(i,a,seed)
     try:
-        result=run(guests,call,m['seeds'][idx],m['config'],state,checkpoint)
+        result=run(guests,call,m['seeds'][idx],m['config'],state,
+                   lambda value: snapshot('state', value),batch)
     finally:
-        for guest in guests.values():
-            guest.close()
-    with Store(path).tx(True) as db:
-        db.execute('UPDATE seeds SET state=NULL,result=? WHERE day=? AND idx=?',(dump(result),m['day'],idx))
+        pool.close()
+    snapshot('result', result)
     return result
 
 def evaluate(store,m,demo,parallel,deadline=None):
     day=m['day']
+    students=[int(p) for p,v in m['players'].items() if 'version' in v]
     with store.tx(True) as db:
         r=db.execute('SELECT status,result FROM runs WHERE day=?',(day,)).fetchone()
         if r['status'] in ('ready','empty','expired'):
             return json.loads(r['result']) if r['result'] else None
-        db.execute("UPDATE runs SET status='running' WHERE day=?",(day,))
-    if len(m['players'])<2:
-        with store.tx(True) as db:
+        if not students or len(m['players'])<2:
             db.execute("UPDATE runs SET status='empty' WHERE day=?",(day,))
-        return None
+            return None
+        db.execute("UPDATE runs SET status='running' WHERE day=?",(day,))
+    if not demo:
+        try:
+            verify_evaluator_clear(eval_scope(store.path))
+        except SandboxUnavailable:
+            print('evaluator container state requires trustee review before restart',file=sys.stderr)
+            raise
     preflight(demo)
     args=[(store.path,m,i,demo,deadline) for i in range(len(m['seeds']))]
     if parallel==1:
@@ -63,7 +95,6 @@ def evaluate(store,m,demo,parallel,deadline=None):
     else:
         with ProcessPoolExecutor(max_workers=parallel) as pool:
             results=[f.result() for f in [pool.submit(seed_job,*a) for a in args]]
-    students=[int(p) for p,v in m['players'].items() if 'version' in v]
     agg=sum if m['config']['aggregation']=='sum' else max
     # Aggregate only after all seeds have finished. No per-seed values go to the public service.
     scores={i:agg([r['scores'].get(str(i),r['scores'].get(i)) for r in results]) for i in students}
@@ -77,7 +108,9 @@ def evaluate(store,m,demo,parallel,deadline=None):
     result=dict(rows=rank(scores),errors=errors,calls=sum(r['calls'] for r in results),
                 matches=sum(r['matches'] for r in results))
     with store.tx(True) as db:
-        db.execute("UPDATE runs SET status='ready',result=? WHERE day=?",(dump(result),day))
+        cur=db.execute("UPDATE runs SET status='ready',result=? WHERE day=? AND status='running'",(dump(result),day))
+        if cur.rowcount != 1:
+            raise TimeoutError('run no longer active')
     return result
 
 def publish_payload(m,r,at):
@@ -91,8 +124,11 @@ def publish_payload(m,r,at):
     elif status=='empty':
         pub['status']='empty' if released else 'waiting'
     elif status=='ready':
-        pub['status']='published' if released else 'waiting'
-        if released and result is not None:
+        if not pub['groups']:
+            pub['status']='empty' if released else 'waiting'
+        elif result is not None:
+            pub['status']='published' if released else 'waiting'
+        if pub['status']=='published':
             pub.update(rows=result['rows'],seeds=m['seeds'])
     return pub
 
@@ -101,9 +137,18 @@ def sync(store,day,at,worker,token):
         row=db.execute('SELECT * FROM runs WHERE day=?',(day,)).fetchone()
     if row['published']:
         return
-    payload=publish_payload(json.loads(row['manifest']),row,at)
+    manifest=json.loads(row['manifest'])
+    payload=publish_payload(manifest,row,at)
     if not worker:
         return
+    status=payload['status']
+    if status == 'published':
+        from .signing import seal_publication
+        try:
+            payload=seal_publication(payload,manifest)
+        except (OSError,ValueError,RuntimeError):
+            print('public result signing failed; check the trusted host Ed25519 key and manifest',file=sys.stderr)
+            raise
     u=urlsplit(worker)
     if (u.scheme!='https' and not (u.scheme=='http' and u.hostname in ('localhost','127.0.0.1') and os.environ.get('ARENA_DEMO')=='1')) or u.username or u.password or u.path not in ('','/') or u.query or u.fragment or not token:
         raise ValueError('set HTTPS Worker origin and publication token')
@@ -115,7 +160,7 @@ def sync(store,day,at,worker,token):
     with urllib.request.build_opener(NoRedirect).open(req,timeout=10) as res:
         if res.status!=200:
             raise RuntimeError('public mirror refused result')
-    if payload['status'] in ('published','empty','expired'):
+    if status in ('published','empty','expired'):
         with store.tx(True) as db:
             db.execute('UPDATE runs SET published=1 WHERE day=?',(day,))
 
@@ -124,53 +169,93 @@ def revision(demo):
     image=os.environ.get('ARENA_SANDBOX_IMAGE','')
     if not demo and not r:
         raise RuntimeError('ARENA_REVISION must identify this deployed evaluator')
-    code=digest(b''.join(p.read_bytes() for p in sorted(__import__('pathlib').Path(__file__).parent.glob('*.py'))))
+    code=digest(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py'))))
     return dict(code=code, release=r or 'demo', mode='demo' if demo else 'runsc',
-                host_python=platform.python_version(),sandbox_image=image or None)
+                host_python=platform.python_version(),sandbox_image=image or None,
+                rules_version='arena-rules-2')
 
 def tick(store,demo,at=None):
+    """Short control-plane tick; never waits for or enters a seed worker."""
+    ts=now() if at is None else at
+    day=day_at(ts)
+    try:
+        store.freeze(day,DEFAULT,revision(demo),ts)
+    except (OSError,ValueError,RuntimeError):
+        # A failure freezing today must not block a previously ready release.
+        print('daily freeze failed; will retry',file=sys.stderr)
+    with store.tx(True) as db:
+        first_kept=(date.fromisoformat(day)-timedelta(days=2)).isoformat()
+        db.execute("UPDATE runs SET status='expired',result=NULL WHERE day<? AND status IN ('frozen','running')",
+                   (first_kept,))
+        db.execute("""UPDATE seeds SET state=NULL,result=NULL WHERE day IN
+            (SELECT day FROM runs WHERE status='expired') AND (state IS NOT NULL OR result IS NOT NULL)""")
+        pending=[r['day'] for r in db.execute('SELECT day FROM runs WHERE published=0 ORDER BY day DESC')]
+    worker=os.environ.get('ARENA_WORKER_ORIGIN')
+    token=os.environ.get('ARENA_PUBLISH_TOKEN')
+    if worker:
+        # Prioritize today's result, then rotate older attempts so one
+        # unreachable/corrupt row cannot monopolize this minute's budget.
+        attempts=[]
+        if day in pending:
+            pending.remove(day)
+            attempts.append(day)
+        if pending:
+            offset=(ts//60_000_000)%len(pending)
+            attempts+=(pending[offset:]+pending[:offset])[:3-len(attempts)]
+        for pending_day in attempts:
+            try:
+                sync(store,pending_day,now() if at is None else ts,worker,token)
+            except (OSError,ValueError,RuntimeError):
+                print(f'public mirror sync failed for {pending_day}; will retry',file=sys.stderr)
+    store.cleanup(ts)
+
+def work(store,demo,at=None):
+    """Consumes frozen runs only, with a separate CLI lock from the clock/publication."""
     ts=now() if at is None else at
     day=day_at(ts)
     release=revision(demo)
-    m=store.freeze(day,DEFAULT,release,ts)
-    with store.tx(True) as db:
-        db.execute("UPDATE runs SET status='expired',result=NULL WHERE day<? AND status IN ('frozen','running')",
-                   (date.fromordinal(date.fromisoformat(day).toordinal()-2).isoformat(),))
-        db.execute("UPDATE seeds SET state=NULL,result=NULL WHERE day IN (SELECT day FROM runs WHERE status='expired')")
-        backlog=db.execute('SELECT day,manifest,status FROM runs WHERE published=0 ORDER BY day DESC').fetchall()
-    worker=os.environ.get('ARENA_WORKER_ORIGIN')
-    token=os.environ.get('ARENA_PUBLISH_TOKEN')
-    def send(d):
+    parallel=_int_setting('ARENA_PARALLEL',1,1,5)
+    first_kept=(date.fromisoformat(day)-timedelta(days=2)).isoformat()
+    next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    with store.tx() as db:
+        pending=db.execute("""SELECT day,manifest FROM runs WHERE day BETWEEN ? AND ?
+                AND status IN ('frozen','running') ORDER BY day DESC""",(first_kept,day)).fetchall()
+    for row in pending:
+        candidate=row['day']
+        current=now() if at is None else ts
+        if current < cutoff(candidate)+60_000_000:
+            continue
+        manifest=json.loads(row['manifest'])
+        if manifest['revision']!=release:
+            print(f'frozen evaluator revision differs for {candidate}; restore pinned evaluator',file=sys.stderr)
+            continue
+        # Old runs get bounded slices and can never carry past midnight.
+        lease=cutoff(next_day)
+        if candidate!=day:
+            lease=min(lease,current+60_000_000)
+        if current>=lease:
+            break
         try:
-            sync(store,d,now() if at is None else ts,worker,token)
-        except (OSError,ValueError,RuntimeError):
-            print('public mirror sync failed; will retry',file=sys.stderr)
-    for r in backlog:
-        send(r['day'])
-    # Process current work before older missed days. All publication retries go first.
-    for r in backlog:
-        manifest=json.loads(r['manifest'])
-        if r['status'] in ('frozen','running') and ts>=cutoff(r['day'])+60*10**6:
-            if manifest['revision']!=release:
-                print('frozen evaluator revision differs; restore pinned evaluator',file=sys.stderr)
-                continue
-            try:
-                parallel=max(1,min(5,int(os.environ.get('ARENA_PARALLEL','1'))))
-                next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
-                # Older incomplete days are retried in short slices, behind today's run.
-                lease=cutoff(next_day) if r['day']==day else ts+60*10**6
-                evaluate(store,manifest,demo,parallel,None if at is not None else lease)
-            except Exception as exc:
-                print('retryable evaluation failure: '+type(exc).__name__,file=sys.stderr)
-                continue
-            send(r['day'])
-    store.cleanup(ts)
+            evaluate(store,manifest,demo,parallel,lease if at is None else None)
+        except Exception as exc:
+            print(f'retryable evaluation failure for {candidate}: {type(exc).__name__}',file=sys.stderr)
+
+def _run_locked(store, action, demo):
+    # Separate roles on the same database. A stuck evaluator cannot keep the
+    # control loop from freezing the next date or publishing any ready day.
+    with open(str(store.path)+'.'+action+'.lock','a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        (tick if action=='tick' else work)(store,demo)
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--db',default=os.environ.get('ARENA_DB','private/arena.sqlite3'))
     sub=p.add_subparsers(dest='cmd',required=True)
-    sub.add_parser('tick')
+    sub.add_parser('tick',help='short freeze, expiry and publication control loop')
+    sub.add_parser('work',help='separate evaluator consuming frozen runs')
     sub.add_parser('status')
     inv=sub.add_parser('invite')
     inv.add_argument('group',type=int)
@@ -189,11 +274,6 @@ def main():
         with open(opt.json_file,encoding='utf-8') as f:
             store.set_config(config_of(json.load(f)))
     else:
-        with open(str(store.path)+'.lock','a') as lock:
-            try:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            except BlockingIOError:
-                return
-            tick(store,os.environ.get('ARENA_DEMO')=='1')
+        _run_locked(store,opt.cmd,os.environ.get('ARENA_DEMO')=='1')
 if __name__=='__main__':
     main()

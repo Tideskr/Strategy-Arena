@@ -16,6 +16,7 @@ from arena.client import request
 from arena.engine import config_of
 from arena.sandbox import EXAMPLES
 from arena.scheduler import evaluate,revision,sync
+from arena.signing import public_bytes, public_document, sign, verify
 from arena.store import Store,cutoff,day_at,now
 
 WEB=Path(__file__).resolve().parents[1]/'web'
@@ -39,8 +40,13 @@ def main():
         subprocess.run([cli,'d1','migrations','apply','DB','--local','--persist-to',str(home)],cwd=WEB,env=env,check=True)
         address='http://127.0.0.1:'+str(p:=port())
         token=env['ARENA_PUBLISH_TOKEN']
+        key=Path(base)/'ed25519.pem'
+        subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(key)],check=True)
+        key.chmod(0o600)
+        public_key=public_document(public_bytes(key))
+        os.environ['ARENA_SIGNING_KEY']=str(key)
         worker=subprocess.Popen([cli,'dev','--local','--ip','127.0.0.1','--port',str(p),'--persist-to',str(home),
-                                 '--var','ARENA_PUBLISH_TOKEN:'+token],cwd=WEB,env=env,start_new_session=True)
+                                 '--var','ARENA_PUBLISH_TOKEN:'+token,'--var','ARENA_SIGNING_PUBLIC_KEYS:'+public_key['spki']],cwd=WEB,env=env,start_new_session=True)
         store=Store(Path(base)/'private.sqlite3')
         srv=Server(('127.0.0.1',0),store,True)
         t=threading.Thread(target=srv.serve_forever,daemon=True); t.start()
@@ -93,11 +99,20 @@ def main():
             result=json.loads(body)
             assert st==200 and [x['score'] for x in result['rows']]==[120,-170] and result['seeds']==[71],result
             assert 'sha256' not in result and 'errors' not in result
-            final={k:result[k] for k in ['day','status','groups','rounds','seed_count','aggregation','rows','seeds']}
-            final['rows']=[{k:r[k] for k in ('group','score','rank')} for r in final['rows']]
-            assert public('/api/import',final,token)[0]==200
+            st,body=public('/api/proof?day='+day)
+            assert st==200
+            proof=json.loads(body)
+            assert result['verification']=='signed' and result['proof']==proof
+            final=verify(proof,public_key,day)
+            assert final['manifest']['games_per_group']==1
+            assert final['manifest']['rules_version']=='arena-rules-2'
+            assert 'players' not in final['manifest'] and 'sha256' not in final['manifest']
+            assert public('/api/import',proof,token)[0]==200
+            unsigned={k:final[k] for k in ('day','status','groups','rounds','seed_count','aggregation','rows','seeds')}
+            assert public('/api/import',unsigned,token)[0]==400
+            assert public('/api/import',proof|{'signature':proof['signature'][::-1]},token)[0]==400
             final['rows'][0]['score']+=1
-            assert public('/api/import',final,token)[0]==409
+            assert public('/api/import',sign(final,key),token)[0]==409
             m=store.freeze(next_day,cfg,revision(True),cutoff(next_day))
             assert m['players']['1']['version']==v_new['id']
             evaluate(store,m,True,1)
@@ -105,7 +120,7 @@ def main():
             st,body=public('/api/league?day='+next_day)
             result=json.loads(body)
             assert st==200 and [(x['score'],x['rank']) for x in result['rows']]==[(-45,1),(-45,1)],result
-            print('PASS: private enrol/upload -> day 1 freeze -> embargo -> actual D1 publication -> update -> day 2 leaderboard')
+            print('PASS: private enrol/upload -> day 1 freeze -> embargo -> signed D1 publication + verification -> update -> day 2 leaderboard')
         finally:
             srv.shutdown();srv.server_close();t.join()
             import signal

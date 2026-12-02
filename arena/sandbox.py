@@ -8,6 +8,10 @@ import sys
 import time
 import uuid
 
+from .course_policy import VERSION
+
+HANDSHAKE = ('ready:' + VERSION).encode()
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {p.stem:p.read_bytes() for p in (ROOT/'examples').glob('*.py')}
 MAX_SOURCE=32768
@@ -17,9 +21,9 @@ class SandboxUnavailable(RuntimeError):
 class Rejected(ValueError):
     pass
 
-def command(name, demo):
+def command(name, demo, scope=None):
     if demo:
-        return [sys.executable,'-I','-u',str(Path(__file__).with_name('guest.py'))]
+        return [sys.executable,'-P','-s','-u','-m','arena.guest']
     image=os.environ.get('ARENA_SANDBOX_IMAGE','')
     import re
     if not re.fullmatch(r'sha256:[a-f0-9]{64}|[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}',image):
@@ -27,22 +31,28 @@ def command(name, demo):
     clean_proxy=[a for key in ('HTTP_PROXY','HTTPS_PROXY','NO_PROXY','ALL_PROXY','FTP_PROXY',
                                'http_proxy','https_proxy','no_proxy','all_proxy','ftp_proxy')
                  for a in ('--env',key+'=')]
-    return ['docker','run' ,'--pull=never','--rm','-i','--runtime=runsc','--name',name,'--network=none',
+    scope_label=['--label','io.strategy-arena.eval-scope='+scope] if scope else []
+    return ['docker','run','--pull=never','--rm','-i','--runtime=runsc','--name',name,'--network=none',
+            '--label','io.strategy-arena.role=guest',*scope_label,
             '--read-only','--cap-drop=ALL','--security-opt=no-new-privileges','--user=65534:65534',
             '--memory=96m','--memory-swap=96m','--pids-limit=16','--cpus=1','--log-driver=none',
             '--ulimit','nofile=64:64','--ipc=none',*clean_proxy,image]
 
 class Guest:
-    def __init__(self, src, demo=False):
+    def __init__(self, src, demo=False, *, scope=None):
         self.src,self.demo,self.proc=src,demo,None
+        self.scope=scope
+        self.teardown_pending=False
         if not 0<len(src)<=MAX_SOURCE:
             raise Rejected('策略文件必须为 1–32768 字节')
         try:
             self.code=src.decode('utf-8')
         except UnicodeError:
             raise Rejected('策略文件必须使用 UTF-8') from None
-        if demo and src not in EXAMPLES.values():
+        if demo and not self._demo_source_allowed(src):
             raise Rejected('演示环境仅运行仓库自带的示例')
+    def _demo_source_allowed(self,src):
+        return src in EXAMPLES.values()
     def exchange(self,payload,timeout):
         p=self.proc
         data=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()+b'\n'
@@ -75,10 +85,13 @@ class Guest:
                     return answer if not extra else b'invalid'
             return b'invalid'
     def open(self):
+        if self.proc is not None:
+            raise SandboxUnavailable('cannot open an already-running or unconfirmed guest')
         self.name='arena-'+uuid.uuid4().hex
         try:
-            self.proc=subprocess.Popen(command(self.name,self.demo),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL,bufsize=0)
+            demo_env={'PYTHONPATH': str(ROOT), 'PYTHONHASHSEED':'0', 'PYTHONDONTWRITEBYTECODE':'1'}
+            self.proc=subprocess.Popen(command(self.name,self.demo,self.scope),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL,bufsize=0,env=demo_env if self.demo else None)
         except OSError:
             raise SandboxUnavailable('cannot start sandbox') from None
         for f in [self.proc.stdin,self.proc.stdout]:
@@ -91,10 +104,16 @@ class Guest:
         except (OSError,EOFError):
             self.close()
             raise SandboxUnavailable('sandbox exited before handshake') from None
-        if result!=b'ready':
+        if result!=HANDSHAKE:
             self.close()
-            raise Rejected('策略语法、导入或接口不符合规则')
+            if result==b'policy':
+                raise Rejected('策略语法或导入不符合当前课程试行规则')
+            if result==b'rejected':
+                raise Rejected('策略初始化失败或接口不符合规则')
+            raise SandboxUnavailable('sandbox protocol mismatch: rebuild the pinned guest image')
     def call(self,args,seed):
+        if self.teardown_pending:
+            raise SandboxUnavailable('guest teardown still unconfirmed')
         if self.proc is None:
             self.open()
         try:
@@ -107,24 +126,48 @@ class Guest:
             return 'c','exception'
         if res in (b'c',b'b'):
             return res.decode(),None
+        self.close()
         if res==b'exception':
             return 'c','exception'
-        self.close()
         return 'c','invalid'
     def close(self):
         if self.proc is None:
             return
-        p,self.proc=self.proc,None
+        p=self.proc
+        self.teardown_pending=True
         if not self.demo:
+            # A lost daemon or failed removal is not proof that this slot is free.
+            # Keep the process reference and refuse reuse; callers may retry cleanup.
             try:
-                subprocess.run(['docker','rm','-f',self.name],capture_output=True,timeout=10,check=False)
+                rm=subprocess.run(['docker','rm','-f',self.name],capture_output=True,timeout=10,check=False)
             except (OSError,subprocess.TimeoutExpired):
-                pass
-        if p.poll() is None:
-            p.kill()
-        p.wait()
+                raise SandboxUnavailable('could not confirm guest teardown') from None
+            if rm.returncode and b'No such container:' not in rm.stderr:
+                raise SandboxUnavailable('could not confirm guest teardown')
+        try:
+            if p.poll() is None:
+                p.kill()
+            p.wait(timeout=10)
+        except (OSError,subprocess.TimeoutExpired):
+            raise SandboxUnavailable('could not reap guest client') from None
         p.stdin.close()
         p.stdout.close()
+        self.proc=None
+        self.teardown_pending=False
+
+def verify_evaluator_clear(scope):
+    """Fail closed on stale evaluator containers; never stop them automatically.
+
+    The evaluator role lock guarantees normally running workers for the same
+    deployment are not overlapping. Upload validation is a different scope.
+    """
+    try:
+        query=subprocess.run(['docker','ps','-aq','--filter','label=io.strategy-arena.eval-scope='+scope],
+                             check=True,capture_output=True,timeout=10)
+    except (OSError,subprocess.SubprocessError):
+        raise SandboxUnavailable('could not check for stale evaluator guests') from None
+    if query.stdout.strip():
+        raise SandboxUnavailable('stale evaluator guests must be reviewed by the trustee')
 
 def verify_runtime():
     """Check the registered runsc path/type as well as the live container handshake."""

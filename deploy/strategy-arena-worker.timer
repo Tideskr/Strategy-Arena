@@ -1,0 +1,10 @@
+[Unit]
+Description=Start or resume league evaluation every minute when idle
+
+[Timer]
+OnCalendar=*-*-* *:*:15
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

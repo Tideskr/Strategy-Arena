@@ -18,18 +18,49 @@ def rank(scores):
         out.append(dict(group=group, score=score, rank=position))
     return out
 
-def run(players, call, seed, config, start=None, checkpoint=None):
-    """One seed. Backend call(group, args, rng_seed) returns (move, error)."""
+def _histories(roster, saved):
+    history = {i:deque(maxlen=20) for i in roster}
+    for k, entries in saved.items():
+        # V1 stored each move in a JSON list. V2 uses strings to avoid
+        # rewriting ~4 bytes per move at every intra-round checkpoint.
+        history[int(k)].extend((tuple(a), tuple(b)) for a,b in entries)
+    return history
+
+def _compact(history):
+    return {k:[(''.join(a), ''.join(b)) for a,b in v] for k,v in history.items()}
+
+def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_matches=16):
+    """One seed. A checkpoint always describes a boundary between complete matches.
+
+    V1 snapshots with only next_round are still readable by this engine.
+    Deployments must still honor the evaluator revision pinned by the run.
+    """
+    if type(checkpoint_matches) is not int or not 1 <= checkpoint_matches <= 128:
+        raise ValueError('checkpoint match batch must be 1..128')
     roster = sorted(players)
     scores = dict.fromkeys(roster, 0) if start is None else {int(k):v for k,v in start['scores'].items()}
     errors = {k:{} for k in roster} if start is None else {int(k):v for k,v in start['errors'].items()}
-    hist = {i:deque(maxlen=20) for i in roster}
-    if start:
-        for k, entries in start['history'].items():
-            hist[int(k)].extend((tuple(a), tuple(b)) for a,b in entries)
+    hist = _histories(roster, start['history'] if start else {})
     calls = start['calls'] if start else 0
     count = start['matches'] if start else 0
+    first_round = start['next_round'] if start else 0
+    first_match = start.get('next_match',0) if start else 0
+    matches_per_round = len(roster)*(len(roster)-1)//2
+    if not (0 <= first_round <= config['rounds'] and
+            0 <= first_match < max(1,matches_per_round) and
+            (first_round < config['rounds'] or first_match == 0) and
+            count == first_round*matches_per_round + first_match and
+            set(scores) == set(errors) == set(hist)):
+        raise ValueError('checkpoint does not match this league')
     prob, mode, timing = config['mask'], config['sampling'], config['history']
+
+    def save(rnd, match, round_history=None):
+        frame = dict(next_round=rnd, next_match=match, scores=dict(scores),
+                     errors={k:dict(v) for k,v in errors.items()},
+                     history=_compact(hist), calls=calls, matches=count)
+        if round_history is not None:
+            frame['round_history'] = round_history
+        checkpoint(frame)
     def visible(rows, key):
         padded = [(MASK, MASK)]*(20-len(rows))+list(rows)
         if not prob:
@@ -45,44 +76,68 @@ def run(players, call, seed, config, start=None, checkpoint=None):
                                tuple('m' if f else x for f,x in zip(flags,b))))
         return tuple(zip(*hidden))
     weights={i:w for i,w in enumerate((config['baselines'][n] for n in sorted(config['baselines'])),10000)}
-    for rnd in range(start['next_round'] if start else 0, config['rounds']):
+    for rnd in range(first_round, config['rounds']):
         pairs = list(combinations(roster, 2))
         if config['schedule']=='shuffle':
             random.Random(derive(seed,'schedule',rnd)).shuffle(pairs)
-        frozen = {i:tuple(h) for i,h in hist.items()} if timing=='round' else hist
-        for a,b in pairs:
+        offset = first_match if rnd == first_round else 0
+        if timing == 'round':
+            base = _histories(roster, start['round_history']) if offset else hist
+            frozen = {i:tuple(h) for i,h in base.items()}
+            frozen_compact = _compact(frozen) if checkpoint else None
+        else:
+            frozen, frozen_compact = hist, None
+        committed = offset
+        for idx, (a,b) in enumerate(pairs[offset:], offset):
+            # Stage all effects locally. If a call fails (e.g. deadline),
+            # exactly the previous completed match can still be committed.
             moves = {a:(),b:()}
+            match_errors = {a:dict(errors[a]),b:dict(errors[b])}
+            score_a, score_b, match_calls = 0, 0, 0
             views = {}
-            if mode=='match':
-                for p,q in [(a,b),(b,a)]:
-                    views[p] = visible(frozen[q], derive(seed,'mask',rnd,p,q))
-            for step,(t,s,r,pun) in enumerate(PAYOUT):
-                next_moves = {}
-                for p,q in [(a,b),(b,a)]:
-                    if sum(errors[p].values()) >= 3:
-                        next_moves[p]='c'
-                        continue
-                    v = views[p] if mode=='match' else visible(frozen[q],derive(seed,'mask',rnd,p,q,step))
-                    args = (rnd,step,p,moves[p],q,moves[q],PAYOUT,*v)
-                    val, error = call(p,args,derive(seed,'decision',rnd,p,q,step))
-                    calls += 1
-                    if not error and (type(val) is not str or val not in ('c','b')):
-                        error = 'invalid'
-                    if error:
-                        errors[p][error] = errors[p].get(error,0)+1
-                        val='c'
-                    next_moves[p]=val
-                x,y=next_moves[a],next_moves[b]
-                moves[a]+=(x,)
-                moves[b]+=(y,)
-                pa,pb = (r,r) if x==y=='c' else (pun,pun) if x==y else (t,s) if x=='b' else (s,t)
-                scores[a]+=pa*weights.get(b,1)
-                scores[b]+=pb*weights.get(a,1)
+            try:
+                if mode=='match':
+                    for p,q in [(a,b),(b,a)]:
+                        views[p] = visible(frozen[q], derive(seed,'mask',rnd,p,q))
+                for step,(t,s,r,pun) in enumerate(PAYOUT):
+                    next_moves = {}
+                    for p,q in [(a,b),(b,a)]:
+                        if sum(match_errors[p].values()) >= 3:
+                            next_moves[p]='c'
+                            continue
+                        v = views[p] if mode=='match' else visible(frozen[q],derive(seed,'mask',rnd,p,q,step))
+                        args = (rnd,step,p,moves[p],q,moves[q],PAYOUT,*v)
+                        val, error = call(p,args,derive(seed,'decision',rnd,p,q,step))
+                        match_calls += 1
+                        if not error and (type(val) is not str or val not in ('c','b')):
+                            error = 'invalid'
+                        if error:
+                            match_errors[p][error] = match_errors[p].get(error,0)+1
+                            val='c'
+                        next_moves[p]=val
+                    x,y=next_moves[a],next_moves[b]
+                    moves[a]+=(x,)
+                    moves[b]+=(y,)
+                    pa,pb = (r,r) if x==y=='c' else (pun,pun) if x==y else (t,s) if x=='b' else (s,t)
+                    score_a+=pa*weights.get(b,1)
+                    score_b+=pb*weights.get(a,1)
+            except Exception:
+                if checkpoint and idx > committed:
+                    save(rnd, idx, frozen_compact)
+                raise
+            scores[a]+=score_a
+            scores[b]+=score_b
+            errors.update(match_errors)
+            calls+=match_calls
             hist[a].append((moves[a], moves[b]))
             hist[b].append((moves[b], moves[a]))
             count += 1
+            completed = idx + 1
+            if checkpoint and completed < matches_per_round and completed-committed >= checkpoint_matches:
+                save(rnd, completed, frozen_compact)
+                committed = completed
         if checkpoint:
-            checkpoint(dict(next_round=rnd+1,scores=scores,errors=errors,history={k:list(v) for k,v in hist.items()},calls=calls,matches=count))
+            save(rnd+1, 0)
     return dict(scores=scores, errors=errors, calls=calls, matches=count)
 
 DEFAULT = dict(rounds=8, mask=.2, sampling='match', history='immediate', schedule='shuffle', seed_count=5,

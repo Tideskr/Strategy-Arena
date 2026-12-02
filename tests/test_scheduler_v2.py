@@ -1,0 +1,204 @@
+import fcntl
+import io
+import json
+import threading
+import unittest
+from contextlib import redirect_stderr
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from arena.engine import config_of, run
+from arena.sandbox import EXAMPLES
+from arena.scheduler import _run_locked, evaluate, publish_payload, revision, tick, work
+from arena.store import Store, cutoff
+
+DAY = '2026-11-29'
+PREVIOUS = '2026-11-28'
+CFG = config_of({'rounds':1,'seed_count':1,'fixed_seeds':[7]})
+MINUTE = 60_000_000
+
+
+class Checkpoints(unittest.TestCase):
+    def test_midround_resume_preserves_future_inputs_and_scores(self):
+        roster = range(1,9)
+        def trace_into(trace):
+            def decide(group,args,seed):
+                trace.append((group,args,seed))
+                # Depend on a held view and per-decision seed, so stale or
+                # advanced frozen histories can change future decisions.
+                h = sum(row.count('b') for row in args[-1][-3:])
+                return ('b' if (h+seed)%7 < 3 else 'c'), ('exception' if group==3 and seed%47==0 else None)
+            return decide
+
+        for timing in ('immediate','round'):
+            for mode in ('match','call'):
+                with self.subTest(timing=timing,mode=mode):
+                    cfg=config_of({'history':timing,'sampling':mode,'rounds':2})
+                    frames, before=[], []
+                    result=run(roster,trace_into(before),98,cfg,
+                               checkpoint=lambda s:frames.append(json.loads(json.dumps(s))),
+                               checkpoint_matches=5)
+                    choice=next(s for s in frames if (s['next_round'],s['next_match'])==(1,10))
+                    self.assertIsInstance(choice['history']['1'][0][0],str)
+                    self.assertEqual('round_history' in choice,timing=='round')
+                    after=[]
+                    resumed=run(roster,trace_into(after),98,cfg,start=choice)
+                    self.assertEqual(result,resumed)
+                    self.assertEqual(after,before[choice['calls']:])
+
+    def test_legacy_checkpoint_on_round_boundary(self):
+        cfg=config_of({'rounds':3,'history':'round'})
+        fn=lambda i,a,s: ('b' if s%3==0 else 'c',None)
+        frames=[]
+        roster=range(1,6)
+        outcome=run(roster,fn,12,cfg,checkpoint=frames.append)
+        old=frames[0]
+        del old['next_match']
+        old['history']={i:[[list(a),list(b)] for a,b in rows] for i,rows in old['history'].items()}
+        self.assertEqual(run(roster,fn,12,cfg,old),outcome)
+
+    def test_no_incomplete_match_is_recorded(self):
+        roster=range(1,6)
+        cfg=config_of({'rounds':2,'schedule':'sorted'})
+        frames=[]
+        seen=0
+        class Interrupted(RuntimeError):
+            pass
+        def decide(*_args):
+            nonlocal seen
+            seen+=1
+            if seen==171:
+                raise Interrupted()
+            return 'c',None
+        with self.assertRaises(Interrupted):
+            run(roster,decide,12,cfg,checkpoint=frames.append,checkpoint_matches=2)
+        self.assertEqual((frames[-1]['next_round'],frames[-1]['next_match'],frames[-1]['calls']),(0,3,150))
+        resumed=run(roster,lambda *args:('c',None),12,cfg,frames[-1])
+        self.assertEqual(resumed['calls'],1000)
+        self.assertEqual(set(resumed['scores'].values()),{560})
+
+
+class ControlAndWork(unittest.TestCase):
+    def setUp(self):
+        root=TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.store=Store(Path(root.name)/'arena.sqlite')
+        self.rev=revision(True)
+        self.cfg=CFG
+        at=cutoff(PREVIOUS)-1
+        for team in (1,2):
+            self.store.enroll(self.store.invite(team),at)
+            self.store.submit(team,EXAMPLES['allc'],at)
+
+    def test_control_freezes_and_releases_while_work_lock_is_held(self):
+        previous=self.store.freeze(PREVIOUS,self.cfg,self.rev,cutoff(PREVIOUS))
+        evaluate(self.store,previous,True,1)
+        running, release=threading.Event(), threading.Event()
+        failures=[]
+        def hold(*_args):
+            running.set()
+            if not release.wait(4):
+                failures.append('worker hold timed out')
+        sent=[]
+        def record(store, day, at, origin, token):
+            with store.tx(True) as db:
+                row=db.execute('SELECT * FROM runs WHERE day=?',(day,)).fetchone()
+                payload=publish_payload(json.loads(row['manifest']),row,at)
+                sent.append((day,payload['status']))
+                if payload['status']=='published':
+                    db.execute('UPDATE runs SET published=1 WHERE day=?',(day,))
+        with patch('arena.scheduler.work',hold), patch('arena.scheduler.sync',record), \
+                patch('arena.scheduler.now',return_value=cutoff(DAY,8)), \
+                patch.dict('os.environ',{'ARENA_WORKER_ORIGIN':'https://example.com','ARENA_PUBLISH_TOKEN':'test'}):
+            t=threading.Thread(target=_run_locked,args=(self.store,'work',True),daemon=True)
+            t.start()
+            try:
+                self.assertTrue(running.wait(2))
+                _run_locked(self.store,'tick',True)
+                self.assertTrue(t.is_alive())
+                self.assertIn((DAY,'delayed'),sent)
+                self.assertIn((PREVIOUS,'published'),sent)
+                with self.store.tx() as db:
+                    self.assertEqual(db.execute('SELECT status FROM runs WHERE day=?',(DAY,)).fetchone()[0],'frozen')
+            finally:
+                release.set()
+                t.join(2)
+        self.assertFalse(failures)
+
+    def test_clock_attempts_ready_backlog_when_new_freeze_fails(self):
+        self.store.freeze(PREVIOUS,self.cfg,self.rev,cutoff(PREVIOUS))
+        with patch.object(self.store,'freeze',side_effect=RuntimeError('freeze failed')), \
+                patch('arena.scheduler.sync') as sync, \
+                patch.dict('os.environ',{'ARENA_WORKER_ORIGIN':'https://example.com'}), redirect_stderr(io.StringIO()):
+            tick(self.store,True,cutoff(DAY,8))
+        self.assertEqual(sync.call_args.args[1],PREVIOUS)
+
+    def test_clock_status_sync_is_bounded_and_rotates_old_attempts(self):
+        days=[(date.fromisoformat(DAY)-timedelta(days=n)).isoformat() for n in range(1,11)]
+        for d in days:
+            self.store.freeze(d,self.cfg,self.rev,cutoff(d))
+        all_attempts=set()
+        with patch.dict('os.environ',{'ARENA_WORKER_ORIGIN':'https://example.com'}), redirect_stderr(io.StringIO()):
+            for minute in range(12):
+                with patch('arena.scheduler.sync',side_effect=RuntimeError('delivery unavailable')) as sync:
+                    tick(self.store,True,cutoff(DAY,8)+MINUTE*minute)
+                    per_tick=[item.args[1] for item in sync.call_args_list]
+                    self.assertEqual(per_tick[0],DAY)
+                    self.assertLessEqual(len(per_tick),3)
+                    all_attempts.update(per_tick)
+        self.assertEqual(all_attempts,{DAY,*days})
+
+    def test_expiry_wins_over_an_inflight_seed_checkpoint(self):
+        m=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        observed=[]
+        def expired(*_args):
+            if not observed:
+                observed.append(True)
+                cut=(date.fromisoformat(DAY)+timedelta(days=3)).isoformat()
+                tick(self.store,True,cutoff(cut))
+            return 'c',None
+        with patch('arena.scheduler.GuestPool.call',side_effect=expired), \
+                patch.dict('os.environ',{'ARENA_WORKER_ORIGIN':''}):
+            with self.assertRaisesRegex(TimeoutError,'run no longer active'):
+                evaluate(self.store,m,True,1)
+        with self.store.tx() as db:
+            self.assertEqual(db.execute('SELECT status FROM runs WHERE day=?',(DAY,)).fetchone()[0],'expired')
+            self.assertEqual(tuple(db.execute('SELECT state,result FROM seeds WHERE day=?',(DAY,)).fetchone()),
+                             (None,None))
+
+    def test_worker_enforces_minute_gate_and_pinned_revision(self):
+        m=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        with patch('arena.scheduler.evaluate') as ev:
+            work(self.store,True,cutoff(DAY)+MINUTE-1)
+            ev.assert_not_called()
+            work(self.store,True,cutoff(DAY)+MINUTE)
+            self.assertEqual(ev.call_args.args[1],m)
+            ev.reset_mock()
+            with patch('arena.scheduler.revision',return_value={'new':'revision'}), redirect_stderr(io.StringIO()):
+                work(self.store,True,cutoff(DAY)+MINUTE)
+            ev.assert_not_called()
+
+    def test_same_role_is_not_reentered(self):
+        with open(str(self.store.path)+'.work.lock','a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with patch('arena.scheduler.work') as task:
+                _run_locked(self.store,'work',True)
+                task.assert_not_called()
+
+    def test_zero_student_with_two_baselines_is_not_a_league(self):
+        cfg=config_of({'baselines':{'allc':1,'alld':1},'seed_count':1})
+        day='2026-11-27'  # before the preconfigured test entrants arrived
+        m=self.store.freeze(day,cfg,self.rev,cutoff(day))
+        self.assertEqual(len(m['players']),2)
+        with patch('arena.scheduler.preflight') as pf:
+            self.assertIsNone(evaluate(self.store,m,True,1))
+            pf.assert_not_called()
+        with self.store.tx() as db:
+            row=db.execute('SELECT * FROM runs WHERE day=?',(day,)).fetchone()
+            self.assertEqual(publish_payload(m,row,cutoff(day,8))['status'],'empty')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,5 +1,5 @@
 [Unit]
-Description=Check for scheduled league work every minute
+Description=Freeze and publish league status every minute
 
 [Timer]
 OnCalendar=*-*-* *:*:00

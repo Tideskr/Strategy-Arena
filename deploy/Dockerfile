@@ -1,5 +1,5 @@
 FROM python:3.12-slim
-ENV PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1
-COPY arena/guest.py /guest.py
+ENV PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/arena
+COPY arena/__init__.py arena/course_policy.py arena/guest.py /opt/arena/arena/
 USER 65534:65534
-ENTRYPOINT ["python","-P","-u","/guest.py"]
+ENTRYPOINT ["python","-P","-s","-u","-m","arena.guest"]

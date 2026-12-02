@@ -69,5 +69,5 @@ class Engine(unittest.TestCase):
     def test_clean_globals_and_deterministic_rng(self):
         code=load("import random\nMOVES=('c','b')\ndef strategy(*args):\n return random.choice(MOVES)")
         self.assertEqual(execute(code,(0,)*9,384),execute(code,(0,)*9,384))
-        for src in ["x=[]\ndef strategy(*args): pass","import os","def strategy(x=[]): pass","global x"]:
+        for src in ["import os","def strategy(x=[]): pass","global x"]:
             with self.assertRaises(ValueError): load(src)
