@@ -1,0 +1,12 @@
+[Unit]
+Description=Strategy Arena independent submission service
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=arena
+WorkingDirectory=/opt/strategy-arena
+EnvironmentFile=/etc/strategy-arena.env
+ExecStart=/usr/bin/python3.12 -m arena.api
+Restart=on-failure
+UMask=0077

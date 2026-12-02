@@ -24,10 +24,13 @@ def command(name, demo):
     import re
     if not re.fullmatch(r'sha256:[a-f0-9]{64}|[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}',image):
         raise SandboxUnavailable('configure an immutable ARENA_SANDBOX_IMAGE')
-    return ['docker','run','--pull=never','--rm','-i','--runtime=runsc','--name',name,'--network=none',
+    clean_proxy=[a for key in ('HTTP_PROXY','HTTPS_PROXY','NO_PROXY','ALL_PROXY','FTP_PROXY',
+                               'http_proxy','https_proxy','no_proxy','all_proxy','ftp_proxy')
+                 for a in ('--env',key+'=')]
+    return ['docker','run' ,'--pull=never','--rm','-i','--runtime=runsc','--name',name,'--network=none',
             '--read-only','--cap-drop=ALL','--security-opt=no-new-privileges','--user=65534:65534',
             '--memory=96m','--memory-swap=96m','--pids-limit=16','--cpus=1','--log-driver=none',
-            '--ulimit','nofile=64:64','--ipc=none',image]
+            '--ulimit','nofile=64:64','--ipc=none',*clean_proxy,image]
 
 class Guest:
     def __init__(self, src, demo=False):
@@ -123,7 +126,23 @@ class Guest:
         p.stdin.close()
         p.stdout.close()
 
+def verify_runtime():
+    """Check the registered runsc path/type as well as the live container handshake."""
+    try:
+        result=subprocess.run(['docker','info','--format','{{json .Runtimes}}'],check=True,
+                              capture_output=True,timeout=10)
+        spec=json.loads(result.stdout)['runsc']
+        path=Path(spec.get('path',spec.get('Path',''))).name
+        runtime=spec.get('runtimeType',spec.get('RuntimeType',''))
+        if path!='runsc' and runtime!='io.containerd.runsc.v1':
+            raise ValueError()
+    except (OSError,ValueError,KeyError,AttributeError,TypeError,subprocess.SubprocessError):
+        raise SandboxUnavailable('Docker runsc runtime is not configured') from None
+
 def preflight(demo):
+    if not demo:
+        command('arena-preflight',False)
+        verify_runtime()
     g=Guest(EXAMPLES['allc'],demo)
     try:
         g.open()
@@ -133,6 +152,8 @@ def preflight(demo):
         g.close()
 
 def validate(source,demo):
+    if not demo:
+        verify_runtime()
     from .engine import PAYOUT,MASK
     g=Guest(source,demo)
     try:

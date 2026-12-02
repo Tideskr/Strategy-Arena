@@ -36,7 +36,8 @@ async function refresh(){
     const li=document.createElement('li');
     li.textContent=tz.format(v.at/1000)+'（北京时间） · '+(v.status==='validated'?'验证成功':'验证失败，保留上一有效版本');return li;
   }));
-  $('errors').textContent='本组今日错误：'+Object.entries(m.errors).map(([k,v])=>({timeout:'超时',exception:'异常',invalid:'非法返回'}[k]||'其他')+' '+v).join('，') || '暂无';
+  const errors=Object.entries(m.errors).map(([k,v])=>({timeout:'超时',exception:'异常',invalid:'非法返回'}[k]||'其他')+' '+v).join('，');
+  $('errors').textContent='本组今日错误：'+(errors||'暂无');
 }
 $('toggle').onclick=()=>{$('token').type=$('token').type==='password'?'text':'password';};
 op($('enroll'),async()=>{

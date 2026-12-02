@@ -1,6 +1,6 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 import fcntl
 import json
 import os
@@ -13,7 +13,7 @@ from .engine import DEFAULT, config_of, rank, run
 from .sandbox import EXAMPLES, Guest, preflight
 from .store import Store, cutoff, day_at, digest, dump, now
 
-def seed_job(path, m, idx, demo):
+def seed_job(path, m, idx, demo, deadline):
     with Store(path).tx() as db:
         row=db.execute('SELECT state,result FROM seeds WHERE day=? AND idx=?',(m['day'],idx)).fetchone()
         if row['result']:
@@ -32,8 +32,12 @@ def seed_job(path, m, idx, demo):
     def checkpoint(state):
         with Store(path).tx(True) as db:
             db.execute('UPDATE seeds SET state=? WHERE day=? AND idx=?',(dump(state),m['day'],idx))
+    def call(i,a,seed):
+        if deadline is not None and now()>=deadline:
+            raise TimeoutError('lease window ended')
+        return guests[i].call(a,seed)
     try:
-        result=run(guests,lambda i,a,s:guests[i].call(a,s),m['seeds'][idx],m['config'],state,checkpoint)
+        result=run(guests,call,m['seeds'][idx],m['config'],state,checkpoint)
     finally:
         for guest in guests.values():
             guest.close()
@@ -41,7 +45,7 @@ def seed_job(path, m, idx, demo):
         db.execute('UPDATE seeds SET state=NULL,result=? WHERE day=? AND idx=?',(dump(result),m['day'],idx))
     return result
 
-def evaluate(store,m,demo,parallel):
+def evaluate(store,m,demo,parallel,deadline=None):
     day=m['day']
     with store.tx(True) as db:
         r=db.execute('SELECT status,result FROM runs WHERE day=?',(day,)).fetchone()
@@ -53,7 +57,7 @@ def evaluate(store,m,demo,parallel):
             db.execute("UPDATE runs SET status='empty' WHERE day=?",(day,))
         return None
     preflight(demo)
-    args=[(store.path,m,i,demo) for i in range(len(m['seeds']))]
+    args=[(store.path,m,i,demo,deadline) for i in range(len(m['seeds']))]
     if parallel==1:
         results=[seed_job(*a) for a in args]
     else:
@@ -143,6 +147,7 @@ def tick(store,demo,at=None):
             print('public mirror sync failed; will retry',file=sys.stderr)
     for r in backlog:
         send(r['day'])
+    # Process current work before older missed days. All publication retries go first.
     for r in backlog:
         manifest=json.loads(r['manifest'])
         if r['status'] in ('frozen','running') and ts>=cutoff(r['day'])+60*10**6:
@@ -150,7 +155,11 @@ def tick(store,demo,at=None):
                 print('frozen evaluator revision differs; restore pinned evaluator',file=sys.stderr)
                 continue
             try:
-                evaluate(store,manifest,demo,max(1,min(5,int(os.environ.get('ARENA_PARALLEL','1')))))
+                parallel=max(1,min(5,int(os.environ.get('ARENA_PARALLEL','1'))))
+                next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+                # Older incomplete days are retried in short slices, behind today's run.
+                lease=cutoff(next_day) if r['day']==day else ts+60*10**6
+                evaluate(store,manifest,demo,parallel,None if at is not None else lease)
             except Exception as exc:
                 print('retryable evaluation failure: '+type(exc).__name__,file=sys.stderr)
                 continue
@@ -162,6 +171,7 @@ def main():
     p.add_argument('--db',default=os.environ.get('ARENA_DB','private/arena.sqlite3'))
     sub=p.add_subparsers(dest='cmd',required=True)
     sub.add_parser('tick')
+    sub.add_parser('status')
     inv=sub.add_parser('invite')
     inv.add_argument('group',type=int)
     cfg=sub.add_parser('configure')
@@ -171,6 +181,10 @@ def main():
     store=Store(opt.db)
     if opt.cmd=='invite':
         print(store.invite(opt.group))
+    elif opt.cmd=='status':
+        with store.tx() as db:
+            for r in db.execute("SELECT day,status,published,(SELECT COUNT(*) FROM seeds WHERE seeds.day=runs.day AND seeds.result IS NOT NULL) AS finished_seeds FROM runs ORDER BY day DESC LIMIT 14"):
+                print(dump(dict(r)))
     elif opt.cmd=='configure':
         with open(opt.json_file,encoding='utf-8') as f:
             store.set_config(config_of(json.load(f)))

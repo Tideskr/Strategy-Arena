@@ -1,0 +1,121 @@
+"""Actual HTTP round trip: private API -> scheduler -> local Worker/D1."""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import date,timedelta
+import json
+
+from arena.api import Server
+from arena.client import request
+from arena.engine import config_of
+from arena.sandbox import EXAMPLES
+from arena.scheduler import evaluate,revision,sync
+from arena.store import Store,cutoff,day_at,now
+
+WEB=Path(__file__).resolve().parents[1]/'web'
+def port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1',0))
+        return s.getsockname()[1]
+def main():
+    if not (WEB/'node_modules/.bin/wrangler').exists():
+        raise RuntimeError('run npm ci from web first')
+    with tempfile.TemporaryDirectory() as base:
+        env=os.environ|{'ARENA_PUBLISH_TOKEN':'synthetic-e2e-token-not-for-deployment-0000', 'ARENA_DEMO':'1',
+                        'WRANGLER_SEND_METRICS':'false','XDG_CONFIG_HOME':base,'XDG_CACHE_HOME':base}
+        env.pop('HTTP_PROXY',None)
+        env.pop('HTTPS_PROXY',None)
+        env.pop('ALL_PROXY',None)
+        if env.get('ARENA_TEST_LOOPBACK_ONLY')=='1':
+            env['NODE_OPTIONS']=(env.get('NODE_OPTIONS','')+' --import='+str(WEB.parent/'tests/loopback-only.mjs')).strip()
+        home=Path(base)/'state'
+        cli=str(WEB/'node_modules/.bin/wrangler')
+        subprocess.run([cli,'d1','migrations','apply','DB','--local','--persist-to',str(home)],cwd=WEB,env=env,check=True)
+        address='http://127.0.0.1:'+str(p:=port())
+        token=env['ARENA_PUBLISH_TOKEN']
+        worker=subprocess.Popen([cli,'dev','--local','--ip','127.0.0.1','--port',str(p),'--persist-to',str(home),
+                                 '--var','ARENA_PUBLISH_TOKEN:'+token],cwd=WEB,env=env,start_new_session=True)
+        store=Store(Path(base)/'private.sqlite3')
+        srv=Server(('127.0.0.1',0),store,True)
+        t=threading.Thread(target=srv.serve_forever,daemon=True); t.start()
+        os.environ['ARENA_DEMO']='1'
+        def public(p, data=None, token=None):
+            h={} if data is None else {'Content-Type':'application/json'}
+            if token: h['Authorization']='Bearer '+token
+            req=urllib.request.Request(address+p,data=json.dumps(data).encode() if data is not None else None,headers=h)
+            try:
+                with urllib.request.urlopen(req,timeout=3) as r:
+                    return r.status,r.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code,exc.read()
+        try:
+            for _ in range(120):
+                if worker.poll() is not None: raise RuntimeError('Worker exited before becoming ready')
+                try:
+                    if public('/')[0]==200: break
+                except OSError: pass
+                time.sleep(.25)
+            else: raise RuntimeError('Worker startup timed out')
+            assert '策略联赛' in public('/')[1].decode()
+            assert public('/api/strategy')[0]==404
+            assert public('/api/import',{})[0]==401
+            assert public('/cdn-cgi/local/scheduled')[0]==200
+            assert public('/cdn-cgi/local/scheduled')[0]==200
+            origin='http://127.0.0.1:'+str(srv.server_port)
+            def own(p,data=None,token=None,raw=False):
+                return request(origin,p,'GET' if data is None else 'POST',token,data,
+                               'application/octet-stream' if raw else 'application/json',True)
+            day=(date.fromisoformat(day_at(now()))-timedelta(days=2)).isoformat()
+            next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+            before=cutoff(day)-1
+            cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[71]})
+            from unittest.mock import patch
+            with patch('arena.store.now',return_value=before):
+                ta,tb=[own('enroll',{'invite':store.invite(n)})['token'] for n in [1,2]]
+                v=own('strategy',EXAMPLES['allc'],ta,True)
+                own('strategy',EXAMPLES['alld'],tb,True)
+            freeze=store.freeze(day,cfg,revision(True),cutoff(day))
+            with patch('arena.store.now',return_value=cutoff(day)+1):
+                v_new=own('strategy',EXAMPLES['alld'],ta,True)
+            assert freeze['players']['1']['version']==v['id']
+            evaluate(store,freeze,True,1)
+            sync(store,day,cutoff(day,8)-1,address,token)
+            st,body=public('/api/league?day='+day)
+            assert st==200 and 'rows' not in json.loads(body)
+            sync(store,day,cutoff(day,8),address,token)
+            st,body=public('/api/league?day='+day)
+            result=json.loads(body)
+            assert st==200 and [x['score'] for x in result['rows']]==[120,-170] and result['seeds']==[71],result
+            assert 'sha256' not in result and 'errors' not in result
+            final={k:result[k] for k in ['day','status','groups','rounds','seed_count','aggregation','rows','seeds']}
+            final['rows']=[{k:r[k] for k in ('group','score','rank')} for r in final['rows']]
+            assert public('/api/import',final,token)[0]==200
+            final['rows'][0]['score']+=1
+            assert public('/api/import',final,token)[0]==409
+            m=store.freeze(next_day,cfg,revision(True),cutoff(next_day))
+            assert m['players']['1']['version']==v_new['id']
+            evaluate(store,m,True,1)
+            sync(store,next_day,cutoff(next_day,8),address,token)
+            st,body=public('/api/league?day='+next_day)
+            result=json.loads(body)
+            assert st==200 and [(x['score'],x['rank']) for x in result['rows']]==[(-45,1),(-45,1)],result
+            print('PASS: private enrol/upload -> day 1 freeze -> embargo -> actual D1 publication -> update -> day 2 leaderboard')
+        finally:
+            srv.shutdown();srv.server_close();t.join()
+            import signal
+            try: os.killpg(worker.pid,signal.SIGTERM)
+            except ProcessLookupError: pass
+            try: worker.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(worker.pid,signal.SIGKILL)
+                except ProcessLookupError: pass
+                worker.wait()
+
+if __name__=='__main__':
+    main()

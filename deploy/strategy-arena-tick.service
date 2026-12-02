@@ -1,0 +1,13 @@
+[Unit]
+Description=Strategy Arena freeze, evaluate and publish
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=arena
+WorkingDirectory=/opt/strategy-arena
+EnvironmentFile=/etc/strategy-arena.env
+ExecStart=/usr/bin/python3.12 -m arena.scheduler tick
+TimeoutStartSec=24h
+UMask=0077

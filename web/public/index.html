@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Strategy Arena | 策略联赛</title><link rel="stylesheet" href="/styles.css"><script type="module" src="/app.js"></script></head>
+<body><main>
+<header><span class="tag">STRATEGY ARENA / STUDENT LEAGUE</span><h1>策略联赛</h1><p>重复囚徒困境 · 学生自愿参加的内部评测，不代表课程正式成绩。</p></header>
+<section class="strip" aria-label="当前状态"><div><span>联赛状态</span><strong id="status" role="status">加载中…</strong></div><div><span>下次冻结</span><strong id="freeze">计算中…</strong></div><div><span>下次公布（北京时间）</span><strong id="release">计算中…</strong></div></section>
+<section class="card"><div class="title"><div><h2>排行榜</h2><p id="config"></p></div><label>日期 <select id="day" aria-label="选择联赛日期"></select></label></div>
+<p id="notice" role="status"></p>
+<div class="table-wrap"><table id="table" hidden><caption class="sr-only">各组总分与排名</caption><thead><tr><th scope="col">排名</th><th scope="col">小组</th><th scope="col">总得分</th><th scope="col">较上榜变化</th></tr></thead><tbody id="rows"></tbody></table></div><p id="seeds"></p></section>
+<section class="card rules"><h2>规则与隐私</h2><p>每天北京时间 00:00 冻结策略，08:00 起只公布完整总榜。联赛失败时显示延迟，不提供单场结果、行动记录、每种子小分或任何小组源码。</p><p>参赛者请从独立托管方取得控制台域名和邀请。本站不接收策略、邀请码或访问令牌。</p></section>
+<footer><a href="https://github.com/Tideskr/Strategy-Arena">GitHub 源代码</a><span>所有联赛日期以北京时间为准</span></footer>
+</main></body></html>

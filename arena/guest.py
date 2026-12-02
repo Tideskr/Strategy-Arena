@@ -20,9 +20,17 @@ SAFE = ('abs','all','any','bool','dict','enumerate','filter','float','frozenset'
         'Exception','ValueError','TypeError','isinstance','slice','print')
 RANDOM = ('choice','choices','randint','randrange','random','sample','shuffle','uniform','getrandbits')
 
+def immutable(value):
+    return type(value) in (str,bytes,int,float,complex,bool,type(None)) or (
+        isinstance(value,tuple) and all(map(immutable,value)))
+
 def load(src):
     tree = ast.parse(src)
     for n in tree.body:
+        if isinstance(n, ast.Assign):
+            if not all(isinstance(t,ast.Name) for t in n.targets) or not immutable(ast.literal_eval(n.value)):
+                raise ValueError('module constants must be immutable literals')
+            continue
         if not isinstance(n, (ast.FunctionDef, ast.Import, ast.ImportFrom, ast.Expr)):
             raise ValueError('module statements must be imports, functions or a docstring')
         if isinstance(n,ast.Expr) and not (isinstance(n.value,ast.Constant) and isinstance(n.value.value,str)):

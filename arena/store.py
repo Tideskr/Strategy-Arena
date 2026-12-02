@@ -70,6 +70,9 @@ class Store:
         with self.tx(True) as db:
             if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
                 raise ValueError('team retired; owner must resolve deletion first')
+            exists=db.execute('SELECT 1 FROM teams WHERE id=?',(team,)).fetchone()
+            if not exists and db.execute('SELECT COUNT(*) FROM teams WHERE id NOT IN (SELECT team FROM retired)').fetchone()[0]>=47:
+                raise ValueError('league is at its 47-team limit')
             raw=secrets.token_urlsafe(32)
             db.execute('INSERT INTO teams(id,invite) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET invite=excluded.invite',
                        (team,digest(raw.encode())))
@@ -134,7 +137,7 @@ class Store:
             r=db.execute('SELECT manifest,result FROM runs WHERE day=?',(day_at(now()),)).fetchone()
             group=str(team)
             frozen=json.loads(r['manifest'])['players'].get(group) if r else None
-            report=json.loads(r['result'])['errors'].get(group,{}) if r and r['result'] else {}
+            report=json.loads(r['result'])['errors'].get(group,{}) if r and r['result'] and now()>=cutoff(day_at(now()),8) else {}
             return dict(group=team,active=bool(active and active[0]),current=current[0] if current else None,
                         versions=versions,events=events,frozen=frozen,errors=report)
     def freeze(self,day,config,revision,at=None):
