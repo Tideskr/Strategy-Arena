@@ -58,7 +58,23 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ARENA_D1_ID: ${{ vars.ARENA_D1_ID }}
           WRANGLER_SEND_METRICS: 'false'
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/arena-wrangler-output.jsonl
         run: node ../deploy/publish-arena-worker.mjs
-      - name: Check the live leaderboard API
+      - name: Verify the published Worker version
         if: steps.revision.outputs.publish == 'true'
-        run: curl --fail --silent --show-error --max-time 20 https://arena.skr.moe/api/league >/dev/null
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          version=$(jq -ers 'map(select(.type == "deploy")) | last | .version_id | strings' \
+            "$RUNNER_TEMP/arena-wrangler-output.jsonl")
+          curl --fail --silent --show-error --max-time 20 \
+            --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/strategy-arena/deployments" |
+            jq -er --arg version "$version" '
+              if .success and any(.result.deployments[0].versions[]; .version_id == $version and .percentage == 100)
+              then "Confirmed Worker version \($version) serves 100% of traffic."
+              else error("The published Worker version is not serving 100% of traffic.")
+              end
+            '
