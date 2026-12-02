@@ -7,8 +7,10 @@ import sys
 from types import ModuleType
 
 from arena.course_policy import BUILTINS, PolicyError, VERSION, importer, load
+from arena.task_guard import VERSION as TASK_GUARD_VERSION, apply as apply_task_guard
 
 HANDSHAKE = 'ready:' + VERSION
+PRODUCTION_HANDSHAKE = HANDSHAKE + ':' + TASK_GUARD_VERSION
 _DECIMAL_BASE = decimal.getcontext().copy()
 _MODULE = '_arena_submission'
 _ABSENT = object()
@@ -50,9 +52,16 @@ def execute(code, args, seed):
             sys.modules[_MODULE] = prior
 
 
-def main():
+def main(production=False):
+    raw=sys.stdin.buffer.readline(262144)
+    if production:
+        try:
+            apply_task_guard()
+        except (KeyError,OSError):
+            print('guard_failed',flush=True)
+            return
     try:
-        code = load(json.loads(sys.stdin.buffer.readline(262144)))
+        code = load(json.loads(raw))
     except (PolicyError,SyntaxError):
         print('policy',flush=True)
         return
@@ -60,7 +69,8 @@ def main():
         print('rejected',flush=True)
         return
     try:
-        print(execute(code,None,0),flush=True)
+        execute(code,None,0)  # verify the callable signature
+        print(PRODUCTION_HANDSHAKE if production else HANDSHAKE,flush=True)
     except BaseException:
         print('rejected',flush=True)
         return
@@ -72,4 +82,4 @@ def main():
             print('exception',flush=True)
 
 if __name__ == '__main__':
-    main()
+    main(production=sys.argv[1:]==['--production-sandbox'])

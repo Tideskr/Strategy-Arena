@@ -7,7 +7,7 @@ import unittest
 import uuid
 
 from arena.engine import MASK, PAYOUT
-from arena.sandbox import EXAMPLES, Guest, command, preflight
+from arena.sandbox import EXAMPLES, Guest, HOST_PIDS_CAP, command, preflight
 
 
 def args(step=0):
@@ -45,7 +45,7 @@ class Runsc(unittest.TestCase):
             self.assertFalse(h['Privileged'])
             self.assertEqual(h['Memory'],96*1024*1024)
             self.assertEqual(h['MemorySwap'],h['Memory'])
-            self.assertEqual(h['PidsLimit'],16)
+            self.assertEqual(h['PidsLimit'],HOST_PIDS_CAP)
             self.assertEqual(h['NanoCpus'],1_000_000_000)
             self.assertIn('ALL',h['CapDrop'])
             self.assertIn('no-new-privileges',h['SecurityOpt'])
@@ -73,6 +73,34 @@ print('boundary-ok')
 """,str(marker))
             self.assertEqual(r.returncode,0,r.stderr.decode(errors='replace'))
             self.assertEqual(r.stdout,b'boundary-ok\n')
+
+    def test_effective_one_guest_task_boundary(self):
+        # Same application-side kernel filter used by the real production guest.
+        r=self.probe("""
+import errno, os, sys, threading
+sys.path.insert(0,'/opt/arena')
+from arena.task_guard import apply
+apply()
+try:
+    pid=os.fork()
+except OSError as exc:
+    assert exc.errno==errno.EPERM
+else:
+    if pid==0: os._exit(0)
+    os.waitpid(pid,0)
+    raise SystemExit('guest fork was unexpectedly allowed')
+try:
+    t=threading.Thread(target=lambda: None)
+    t.start()
+except RuntimeError:
+    pass
+else:
+    t.join()
+    raise SystemExit('guest thread creation was unexpectedly allowed')
+print('one-task-ok')
+""")
+        self.assertEqual(r.returncode,0,r.stderr.decode(errors='replace'))
+        self.assertEqual(r.stdout,b'one-task-ok\n')
 
     def test_memory_budget_stops_bounded_overallocation(self):
         r=self.probe("""

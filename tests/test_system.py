@@ -84,7 +84,7 @@ class Integration(unittest.TestCase):
             with self.assertRaises(SandboxUnavailable): preflight(False)
         with patch.dict(os.environ,{'ARENA_SANDBOX_IMAGE':'sha256:'+'a'*64}):
             c=command('arena-test',False)
-            for required in ('--runtime=runsc','--network=none','--read-only','--pids-limit=16','--memory=96m'):
+            for required in ('--runtime=runsc','--network=none','--read-only','--pids-limit=64','--memory=96m'):
                 self.assertIn(required,c)
     def test_delete_does_not_change_frozen_run(self):
         with patch('arena.store.now',return_value=self.ts-1):

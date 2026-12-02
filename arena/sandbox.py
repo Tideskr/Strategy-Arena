@@ -10,8 +10,11 @@ import uuid
 
 from .course_policy import VERSION
 from .engine import PAYOUT
+from .task_guard import VERSION as TASK_GUARD_VERSION
 
 HANDSHAKE = ('ready:' + VERSION).encode()
+PRODUCTION_HANDSHAKE = HANDSHAKE + b':' + TASK_GUARD_VERSION.encode()
+HOST_PIDS_CAP=64
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {p.stem:p.read_bytes() for p in (ROOT/'examples').glob('*.py')}
@@ -48,7 +51,7 @@ def command(name, demo, scope=None):
     return ['docker','run','--pull=never','--rm','-i','--runtime=runsc','--name',name,'--network=none',
             '--label','io.strategy-arena.role=guest',*scope_label,
             '--read-only','--cap-drop=ALL','--security-opt=no-new-privileges','--user=65534:65534',
-            '--memory=96m','--memory-swap=96m','--pids-limit=16','--cpus=1','--log-driver=none',
+            '--memory=96m','--memory-swap=96m',f'--pids-limit={HOST_PIDS_CAP}','--cpus=1','--log-driver=none',
             '--ulimit','nofile=64:64','--ipc=none',*clean_proxy,image]
 
 class Guest:
@@ -141,8 +144,10 @@ class Guest:
         except (OSError,EOFError):
             self.close()
             raise SandboxUnavailable('sandbox exited before handshake') from None
-        if result!=HANDSHAKE:
+        if result!=(HANDSHAKE if self.demo else PRODUCTION_HANDSHAKE):
             self.close()
+            if result==b'guard_failed':
+                raise SandboxUnavailable('production guest task guard could not be installed')
             if result==b'policy':
                 raise Rejected('策略语法或导入不符合当前课程试行规则')
             if result==b'rejected':
@@ -235,7 +240,7 @@ def preflight(demo):
 def validate(source,demo):
     if not demo:
         verify_runtime()
-    from .engine import PAYOUT,MASK
+    from .engine import MASK
     g=Guest(source,demo)
     try:
         g.open()

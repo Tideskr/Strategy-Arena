@@ -6,3 +6,4 @@
 !arena/__init__.py
 !arena/course_policy.py
 !arena/guest.py
+!arena/task_guard.py
