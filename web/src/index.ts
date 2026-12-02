@@ -9,7 +9,6 @@ type Status = 'running'|'waiting'|'delayed'|'published'|'empty'|'expired';
 type Snapshot = {day:string;status:Status;groups:number;rounds:number;seed_count:number;aggregation:'sum'|'best';rows?:Row[];seeds?:number[];manifest?:Manifest;proof?:Proof};
 
 const fixedHeaders = {
-  'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'x-content-type-options':'nosniff',
   'referrer-policy':'no-referrer',
   'cache-control':'no-store',
