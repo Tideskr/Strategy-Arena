@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+private/
+*.sqlite*
+*.env
+.env
+.env.*
+!.env.example
+.dev.vars*
+node_modules/
+.wrangler/
+dist/
+*.log
+*.pem
+*.key

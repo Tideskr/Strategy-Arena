@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Strategy Arena | 小组控制台</title><link rel="stylesheet" href="/console.css"><script type="module" src="/console.js"></script></head>
+<body><main><p class="tag">STRATEGY ARENA · 独立托管</p><h1>小组控制台</h1><p>本页由可信托管方提供。提交前请核对浏览器地址栏与托管方独立公布的域名。不要在公开榜单网站粘贴邀请或访问凭据。</p>
+<section><h2>登录</h2><label for="invite">一次性邀请</label><input id="invite" type="password" autocomplete="off"><button id="enroll">激活</button><label for="token">小组访问令牌</label><input id="token" type="password" autocomplete="off"><button id="toggle">显示 / 隐藏</button><button id="load">刷新本组信息</button><p>令牌仅保存在本页内存；请安全保存，遗失请联系托管方。</p></section>
+<section id="workspace" hidden><h2 id="identity">本组</h2><p id="current"></p><label for="file">UTF-8 Python 文件（≤32 KiB）</label><input id="file" type="file" accept=".py,text/x-python"><button id="submit">验证并提交</button><button id="membership"></button><h3>版本历史</h3><ul id="versions"></ul><h3>最近提交状态</h3><ul id="events"></ul><p id="errors"></p><button id="erase" class="danger">退出并申请删除策略</button></section>
+<p id="notice" role="status" aria-live="polite"></p></main></body></html>

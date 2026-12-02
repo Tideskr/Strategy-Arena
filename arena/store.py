@@ -1,0 +1,202 @@
+"""Authoritative private state. Timestamps use UTC epoch microseconds."""
+import contextlib
+from datetime import date, datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import time
+
+SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
+def now():
+    return time.time_ns()//1000
+
+def day_at(at):
+    return datetime.fromtimestamp(at/1e6,SH).date().isoformat()
+
+def cutoff(day, hour=0):
+    d=date.fromisoformat(day)
+    return int(datetime(d.year,d.month,d.day,hour,tzinfo=SH).timestamp())*10**6
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def dump(data):
+    return json.dumps(data,ensure_ascii=False,separators=(',',':'),sort_keys=True)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS teams(id INTEGER PRIMARY KEY, token TEXT UNIQUE, invite TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS membership(seq INTEGER PRIMARY KEY, team INTEGER NOT NULL, at INTEGER NOT NULL, active INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY, team INTEGER NOT NULL, hash TEXT NOT NULL, code BLOB, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS selected(seq INTEGER PRIMARY KEY, team INTEGER NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, team INTEGER NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runs(day TEXT PRIMARY KEY, manifest TEXT NOT NULL, status TEXT NOT NULL, result TEXT, published INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS seeds(day TEXT NOT NULL, idx INTEGER NOT NULL, state TEXT, result TEXT, PRIMARY KEY(day,idx));
+CREATE TABLE IF NOT EXISTS settings(at INTEGER PRIMARY KEY, config TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS retired(team INTEGER PRIMARY KEY, at INTEGER NOT NULL);
+"""
+
+class Store:
+    def __init__(self,path):
+        self.path=Path(path)
+        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        fd=os.open(self.path,os.O_CREAT|os.O_RDWR,0o600)
+        os.close(fd)
+        if self.path.stat().st_mode & 0o077:
+            raise RuntimeError('private database must be owner-only')
+        with self.tx() as db:
+            db.executescript(SCHEMA)
+    @contextlib.contextmanager
+    def tx(self,write=False):
+        db=sqlite3.connect(self.path,timeout=30)
+        db.row_factory=sqlite3.Row
+        try:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA secure_delete=ON')
+            if write:
+                db.execute('BEGIN IMMEDIATE')
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    def invite(self,team):
+        if not 1<=team<=9999:
+            raise ValueError('invalid team number')
+        with self.tx(True) as db:
+            if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
+                raise ValueError('team retired; owner must resolve deletion first')
+            raw=secrets.token_urlsafe(32)
+            db.execute('INSERT INTO teams(id,invite) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET invite=excluded.invite',
+                       (team,digest(raw.encode())))
+        return raw
+    def enroll(self,raw,at=None):
+        with self.tx(True) as db:
+            row=db.execute('SELECT id,token FROM teams WHERE invite=?',(digest(raw.encode()),)).fetchone()
+            if row is None:
+                raise PermissionError()
+            token=secrets.token_urlsafe(32)
+            db.execute('UPDATE teams SET token=?,invite=NULL WHERE id=?',(digest(token.encode()),row['id']))
+            if not row['token']:
+                db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,1)',(row['id'],now() if at is None else at))
+            return dict(group=row['id'],token=token)
+    def authenticate(self,raw):
+        with self.tx() as db:
+            r=db.execute('SELECT id FROM teams WHERE token=?',(digest(raw.encode()),)).fetchone()
+            if r is None:
+                raise PermissionError()
+            return r['id']
+    def member(self,team,active,at=None):
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,?)',(team,now() if at is None else at,int(active)))
+    def assert_live(self,db,team):
+        if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
+            raise PermissionError()
+    def submit(self,team,code,at=None):
+        h=digest(code)
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            ts=now() if at is None else at
+            r=db.execute('INSERT INTO versions(team,hash,code,created) VALUES(?,?,?,?)',(team,h,code,ts))
+            db.execute('INSERT INTO selected(team,version,at) VALUES(?,?,?)',(team,r.lastrowid,ts))
+            db.execute("INSERT INTO events(team,at,status) VALUES(?,?,'validated')",(team,ts))
+            return dict(id=r.lastrowid,sha256=h)
+    def reject(self,team):
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            db.execute("INSERT INTO events(team,at,status) VALUES(?,?,'rejected')",(team,now()))
+    def restore(self,team,vid,at=None):
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            if not db.execute('SELECT id FROM versions WHERE id=? AND team=? AND code IS NOT NULL',(vid,team)).fetchone():
+                raise LookupError()
+            db.execute('INSERT INTO selected(team,version,at) VALUES(?,?,?)',(team,vid,now() if at is None else at))
+    def retire(self,team,at=None):
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            ts=now() if at is None else at
+            db.execute('INSERT INTO retired VALUES(?,?)',(team,ts))
+            db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,0)',(team,ts))
+            db.execute('UPDATE teams SET token=NULL,invite=NULL WHERE id=?',(team,))
+            db.execute('DELETE FROM events WHERE team=?',(team,))
+    def console(self,team):
+        with self.tx() as db:
+            self.assert_live(db,team)
+            active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
+            current=db.execute('SELECT version FROM selected WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
+            versions=[dict(x) for x in db.execute('SELECT id,hash AS sha256,created FROM versions WHERE team=? AND code IS NOT NULL ORDER BY id DESC LIMIT 100',(team,))]
+            events=[dict(x) for x in db.execute('SELECT at,status FROM events WHERE team=? ORDER BY id DESC LIMIT 20',(team,))]
+            r=db.execute('SELECT manifest,result FROM runs WHERE day=?',(day_at(now()),)).fetchone()
+            group=str(team)
+            frozen=json.loads(r['manifest'])['players'].get(group) if r else None
+            report=json.loads(r['result'])['errors'].get(group,{}) if r and r['result'] else {}
+            return dict(group=team,active=bool(active and active[0]),current=current[0] if current else None,
+                        versions=versions,events=events,frozen=frozen,errors=report)
+    def freeze(self,day,config,revision,at=None):
+        from .sandbox import EXAMPLES
+        boundary=cutoff(day)
+        with self.tx(True) as db:
+            if (now() if at is None else at)<boundary:
+                raise ValueError('not time to freeze')
+            old=db.execute('SELECT manifest FROM runs WHERE day=?',(day,)).fetchone()
+            if old:
+                return json.loads(old[0])
+            configured=db.execute('SELECT config FROM settings WHERE at<? ORDER BY at DESC LIMIT 1',(boundary,)).fetchone()
+            if configured:
+                config=json.loads(configured[0])
+            players={}
+            for (team,) in db.execute('SELECT id FROM teams').fetchall():
+                a=db.execute('SELECT active FROM membership WHERE team=? AND at<? ORDER BY at DESC,seq DESC LIMIT 1',(team,boundary)).fetchone()
+                v=db.execute('SELECT v.id,v.hash, v.code IS NOT NULL AS available FROM selected s JOIN versions v ON v.id=s.version WHERE s.team=? AND s.at<? ORDER BY s.at DESC,s.seq DESC LIMIT 1',(team,boundary)).fetchone()
+                if a and a[0] and v:
+                    if not v['available']:
+                        raise RuntimeError('frozen version has been removed')
+                    players[str(team)]=dict(version=v['id'],sha256=v['hash'])
+            for i,name in enumerate(sorted(config['baselines']),10000):
+                players[str(i)]=dict(example=name,sha256=digest(EXAMPLES[name]),weight=config['baselines'][name])
+            seedlist=config['fixed_seeds']
+            if seedlist is None:
+                seedlist=[]
+                while len(seedlist)<config['seed_count']:
+                    v=secrets.randbits(53)
+                    if v not in seedlist:
+                        seedlist.append(v)
+            m=dict(day=day, players=players, config=config, seeds=seedlist, revision=revision,
+                   publish_at=cutoff(day,8), timeout_ms=500, error_limit=3)
+            db.execute("INSERT INTO runs(day,manifest,status) VALUES(?,?,'frozen')",(day,dump(m)))
+            db.executemany('INSERT INTO seeds(day,idx) VALUES(?,?)',[(day,i) for i in range(len(seedlist))])
+            return m
+    def set_config(self, config):
+        with self.tx(True) as db:
+            db.execute('INSERT INTO settings VALUES(?,?)',(now(),dump(config)))
+    def cleanup(self, at=None):
+        at=now() if at is None else at
+        seven, thirty = at-7*86400*10**6,at-30*86400*10**6
+        with self.tx(True) as db:
+            keep=set()
+            today=day_at(at)
+            # Protect pre-midnight versions even if the runner has not frozen today yet.
+            if not db.execute('SELECT 1 FROM runs WHERE day=?',(today,)).fetchone():
+                for (team,) in db.execute('SELECT id FROM teams'):
+                    r=db.execute('SELECT version FROM selected WHERE team=? AND at<? ORDER BY at DESC,seq DESC LIMIT 1',(team,cutoff(today))).fetchone()
+                    if r:
+                        keep.add(r[0])
+            for (manifest,) in db.execute("SELECT manifest FROM runs WHERE status NOT IN ('ready','empty','expired')"):
+                for v in json.loads(manifest)['players'].values():
+                    if 'version' in v:
+                        keep.add(v['version'])
+            for (team,) in db.execute('SELECT id FROM teams WHERE id NOT IN (SELECT team FROM retired)'):
+                r=db.execute('SELECT version FROM selected WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
+                if r:
+                    keep.add(r[0])
+            for (vid,) in db.execute('SELECT id FROM versions WHERE code IS NOT NULL AND (created<? OR team IN (SELECT team FROM retired))',(thirty,)).fetchall():
+                if vid not in keep:
+                    db.execute('UPDATE versions SET code=NULL WHERE id=?',(vid,))
+            db.execute('DELETE FROM events WHERE at<?',(seven,))
+            db.execute('UPDATE runs SET result=NULL WHERE day<? AND published=1',(day_at(seven),))
+            db.execute('DELETE FROM seeds WHERE day IN (SELECT day FROM runs WHERE day<? AND published=1)',(day_at(seven),))
