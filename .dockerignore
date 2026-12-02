@@ -1,0 +1,8 @@
+# Evaluation image build context is allowlisted. No submissions, keys or env files.
+*
+!deploy/
+!deploy/Dockerfile
+!arena/
+!arena/__init__.py
+!arena/course_policy.py
+!arena/guest.py

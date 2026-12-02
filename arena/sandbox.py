@@ -9,6 +9,7 @@ import time
 import uuid
 
 from .course_policy import VERSION
+from .engine import PAYOUT
 
 HANDSHAKE = ('ready:' + VERSION).encode()
 
@@ -20,6 +21,18 @@ class SandboxUnavailable(RuntimeError):
     pass
 class Rejected(ValueError):
     pass
+
+
+def _json_bytes(value):
+    return json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
+
+
+def _stable_history(history):
+    # Exact standard engine shape; don't cache custom or mutable inputs.
+    return (type(history) is tuple and len(history)==20
+            and all(type(row) is tuple and len(row)==25
+                    and all(type(action) is str and action in ('m','c','b') for action in row)
+                    for row in history))
 
 def command(name, demo, scope=None):
     if demo:
@@ -41,6 +54,9 @@ def command(name, demo, scope=None):
 class Guest:
     def __init__(self, src, demo=False, *, scope=None):
         self.src,self.demo,self.proc=src,demo,None
+        self._seen_history_ids=None
+        self._cached_histories=None
+        self._cached_tail=None
         self.scope=scope
         self.teardown_pending=False
         if not 0<len(src)<=MAX_SOURCE:
@@ -53,9 +69,30 @@ class Guest:
             raise Rejected('演示环境仅运行仓库自带的示例')
     def _demo_source_allowed(self,src):
         return src in EXAMPLES.values()
+    def _decision_wire(self,args,seed):
+        # Cache at most one match's immutable histories per guest, not any
+        # public upload/session state. The guest still receives the same JSON.
+        if type(args) is tuple and len(args)==9 and args[6] is PAYOUT and type(seed) is int:
+            first,second=args[7:]
+            cached=self._cached_histories
+            if cached is None or first is not cached[0] or second is not cached[1]:
+                self._cached_histories=self._cached_tail=None
+                ids=(id(first),id(second))
+                if ids==self._seen_history_ids and _stable_history(first) and _stable_history(second):
+                    # Keep strong references while the bytes are cached. The
+                    # IDs alone are only a hotness hint, not a cache key.
+                    self._cached_histories=(first,second)
+                    self._cached_tail=_json_bytes(args[6:])[1:]
+                self._seen_history_ids=ids
+            if self._cached_tail is not None:
+                return b'['+_json_bytes(args[:6])[:-1]+b','+self._cached_tail+b','+str(seed).encode('ascii')+b']\n'
+        else:
+            self._seen_history_ids=self._cached_histories=self._cached_tail=None
+        return _json_bytes((args,seed))+b'\n'
+
     def exchange(self,payload,timeout):
         p=self.proc
-        data=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()+b'\n'
+        data=payload if type(payload) is bytes else _json_bytes(payload)+b'\n'
         deadline=time.monotonic()+timeout
         with selectors.DefaultSelector() as sel:
             sel.register(p.stdin,selectors.EVENT_WRITE)
@@ -117,7 +154,7 @@ class Guest:
         if self.proc is None:
             self.open()
         try:
-            res=self.exchange((args,seed),TIMEOUT)
+            res=self.exchange(self._decision_wire(args,seed),TIMEOUT)
         except TimeoutError:
             self.close()
             return 'c','timeout'
@@ -131,6 +168,7 @@ class Guest:
             return 'c','exception'
         return 'c','invalid'
     def close(self):
+        self._seen_history_ids=self._cached_histories=self._cached_tail=None
         if self.proc is None:
             return
         p=self.proc

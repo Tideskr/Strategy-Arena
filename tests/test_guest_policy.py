@@ -108,9 +108,12 @@ def strategy(*args):
 BROKEN = b'def strategy(*args):\n if args[1] == 0: raise ValueError("synthetic")\n return "b"\n'
 INVALID = b'def strategy(*args):\n if args[1] == 0: return "bad value"\n return "b"\n'
 
+SLOW = b'def strategy(*args):\n if args[1] == 0: sum(range(10**9))\n return "b"\n'
+
+
 class FixtureGuest(Guest):
     def _demo_source_allowed(self, src):
-        return src in (BROKEN,INVALID)
+        return src in (BROKEN,INVALID,SLOW)
 
 
 class RuntimeProtocol(unittest.TestCase):
@@ -127,6 +130,16 @@ class RuntimeProtocol(unittest.TestCase):
                 self.assertEqual(g.call(args(1),42),('b',None))
             finally:
                 g.close()
+
+    def test_local_wire_deadline_restarts_fixture_guest(self):
+        # This exercises the real host deadline and recovery, not runsc isolation.
+        g=FixtureGuest(SLOW,True)
+        try:
+            self.assertEqual(g.call(args(),42),('c','timeout'))
+            self.assertIsNone(g.proc)
+            self.assertEqual(g.call(args(1),42),('b',None))
+        finally:
+            g.close()
 
     def test_refuses_old_guest_protocol(self):
         g = Guest(EXAMPLES['allc'],True)
