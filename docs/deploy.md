@@ -21,6 +21,10 @@
 2. 用 `npx wrangler secret put ARENA_PUBLISH_TOKEN` 设置独立高熵同步令牌（≥32 字符），只与可信发布方共享。`ARENA_SIGNING_PUBLIC_KEYS` 填公钥 JSON 的 **spki** 字段（无需任何私钥），支持逗号分隔、最多 8 把可信公钥，可作为 Worker 配置变量或由 Wrangler 同名 secret 注入。执行 `npx wrangler deploy`。缺可信公钥或签名错误时不会接受新榜单。
 3. 确认域名只提供公开榜单及签名下载，没有上传源码或小组认证入口。测试用独立取得的公钥和下载文件验证真实场次。换钥时先独立分发新公钥，再给 Worker 加新 pin，等旧钥待发布场次完成后切换签名钥；为展示旧签名榜单保留旧公钥。不要改已发布日或补签 v1 历史。参考 [Cloudflare Workers 本地开发](https://developers.cloudflare.com/workers/local-development/)。
 
+本仓库的 `Deploy Arena public site` 工作流可在 `main` 的 CI 成功后更新 `arena.skr.moe`，也可手动运行。
+在 GitHub 的 `arena-public` 环境中配置 `CLOUDFLARE_ACCOUNT_ID`、`ARENA_D1_ID` 两个变量和 `CLOUDFLARE_API_TOKEN` 密钥，并将环境限制到 `main`。
+工作流沿用现有 D1、同步令牌和榜单签名公钥。评测进程及私钥由独立托管方管理。
+
 ## 运行与容量
 
 1. 把发布提交放入只读代码目录 `/opt/strategy-arena`，建立专用服务账户 `arena` 和 owner-only 的 `/var/lib/strategy-arena`。参照 `.env.example` 配置权限 0600 的 `/etc/strategy-arena.env`：私库、固定镜像、提交 SHA、Worker HTTPS 域名及发布令牌。**生产禁止 ARENA_DEMO=1**。已包含的 systemd 配置只给发布服务读取签名环境文件，API/评测服务不需要这些凭据；这不意味着对同一宿主账户或宿主管理员有额外隔离。
