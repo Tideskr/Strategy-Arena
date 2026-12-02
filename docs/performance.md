@@ -61,3 +61,16 @@ python -m tests.benchmark --groups 52 --rounds 8 --seeds 5 --parallel 1 --cap 52
 ```
 
 本机无 Docker/runsc，未跑生产 runsc 基准。基准器在 Linux 只以本进程树 RSS 抽样；会重复计入共享映射、不统计 Docker daemon/shim 等外部进程，也不等价于整机物理内存使用。
+
+## GitHub Actions 实测：生产 runsc
+
+[2026-12-02 Sandbox CI #3](https://github.com/Tideskr/Strategy-Arena/actions/runs/46893420475)，GitHub 托管 Ubuntu 24.04 x86-64 runner（4 vCPU、约 15 GiB），内核 7.0.0-1020-azure，gVisor `release-20261130.0`。镜像 ID、版本、判分摘要和采样计数见该次运行的 [sandbox-ci-evidence](https://github.com/Tideskr/Strategy-Arena/actions/runs/46893420475/artifacts/15611595121)（artifact 保留 14 天）。此运行只使用仓库公开合成策略；runner 启用了 gVisor 主机 debug 日志，未更改生产来宾隔离参数。
+
+| 负载 | 来宾启动 | 决策数 | 耗时 | 决策/秒 | 冷启动 p50 / p95 | Docker 内存最高采样 | 评测进程树 RSS 最高采样 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 重型：4 组 × 1 轮 × 1 种子 | 4 | 300 | 2.622 s | 114.4 | 294 / 324 ms | 30.6 MiB（只观测到 1 个容器） | 174.3 MiB |
+| 混合：16 组 × 2 轮 × 2 种子，双种子并行 | 32 | 24,000 | 19.807 s | 1,211.7 | 382 / 412 ms | 1,104.0 MiB（观测到 32 个容器；单容器最高 49.68 MiB） | 947.4 MiB |
+
+两次压测均无超时、异常、回退或容器遗留。冷启动时间含 Docker 启动及 guest 握手，吞吐计入容器启动与清理，不含预检和取样线程完成最后一次采样的等待。Docker stats 对短测只有 1 个有效样本，不能当作 4 个容器的实际合计峰值；中测有 8 个完整样本、2 次失败采样。Docker 容器内存和进程树 RSS 是两种可能有重叠的观测，不可相加后当作整机峰值。未运行 47 组、5 种子的 runsc 满载测试，不能用表中数字承诺真实评测的完成时间。
+
+真实生产自检通过；7 项生产测试全部执行并通过，0 跳过，总计 3.750 秒。资源和隔离测试核实了配置、非 root、只读、禁外网、禁止新进程或线程、有效内存上限、异常恢复、超时回收和确定性复现。最初 16 的 Linux 宿主 PID 配额把 Go 运行时线程也计入，实际内核日志记录了 pids controller 拒绝 fork、runsc 报 `newosproc`。修复后宿主仍限制在 64 项任务，并由受信 guest 在编译提交前装载 seccomp，禁止策略创建任何子进程或线程；限制安装失败会拒绝启动。未使用普通 Python 子进程替代生产验证。

@@ -38,7 +38,8 @@
 用**实际评测服务账号**在可信主机运行（不需要提交策略或启动联赛）：
 
 ```sh
-ARENA_SANDBOX_IMAGE=sha256:<已构建的64位镜像ID> python -m arena.sandbox_check
+image=$(docker image inspect --format '{{.Id}}' strategy-arena-guest)
+ARENA_SANDBOX_IMAGE="$image" python -m arena.sandbox_check
 # 添加 --json 取得 code、stage、message、exit_code
 ```
 
