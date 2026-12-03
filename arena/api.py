@@ -7,9 +7,10 @@ from pathlib import Path
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 from .sandbox import MAX_SOURCE, Rejected, SandboxUnavailable, preflight, validate
-from .store import Store, dump
+from .store import InviteConflict, Store, dump
 
 STATIC=Path(__file__).with_name('static')
 class Limiter:
@@ -29,9 +30,10 @@ class Limiter:
 
 class Server(ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self, addr, store, demo):
+    def __init__(self, addr, store, demo, admin=None):
         super().__init__(addr,Handler)
         self.store,self.demo=store,demo
+        self.admin=admin
         self.limiter=Limiter()
         self.validation=threading.BoundedSemaphore(2)
 
@@ -56,6 +58,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
+        if self.path.startswith('/admin'):
+            self.send_header('Content-Security-Policy',
+                             "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+                             "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; "
+                             "base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(payload)
     def body(self,limit,kind):
@@ -70,8 +77,45 @@ class Handler(BaseHTTPRequestHandler):
         if len(data)!=int(size):
             raise HTTPError(400,'请求不完整')
         return data
+    def dispatch_admin(self, post):
+        admin=self.server.admin
+        if admin is None:
+            raise HTTPError(404,'页面不存在')
+        path=urlsplit(self.path).path
+        if not post and path=='/admin/':
+            return self.response(200,(STATIC/'admin-login.html').read_bytes(),'text/html; charset=utf-8')
+        if not path.startswith('/admin/workspace/'):
+            raise HTTPError(404,'页面不存在')
+        actor=admin.authenticate(self.headers.get('Cf-Access-Jwt-Assertion',''),
+                                 self.headers.get('X-Arena-Admin-User',''))
+        if not post:
+            assets={'/admin/workspace/':('admin.html','text/html'),
+                    '/admin/workspace/admin.js':('admin.js','text/javascript')}
+            if path in assets:
+                name,kind=assets[path]
+                return self.response(200,(STATIC/name).read_bytes(),kind+'; charset=utf-8')
+            if path=='/admin/workspace/api/overview':
+                return self.response(200,self.server.store.admin_overview())
+        elif path=='/admin/workspace/api/invite':
+            if self.headers.get('Origin')!=admin.origin:
+                raise HTTPError(403,'请求来源无效')
+            body=json.loads(self.body(4096,'application/json'))
+            if (not isinstance(body,dict) or set(body)!={'group','reissue'} or
+                    type(body['group']) is not int or type(body['reissue']) is not bool):
+                raise ValueError()
+            group=body['group']
+            try:
+                invite=self.server.store.invite(group,actor=actor,reissue=body['reissue'])
+            except InviteConflict as error:
+                raise HTTPError(409,str(error)) from None
+            except ValueError as error:
+                raise HTTPError(400,str(error)) from None
+            return self.response(201,{'group':group,'invite':invite})
+        raise HTTPError(404,'页面不存在')
     def dispatch(self,post):
         db=self.server.store
+        if self.path=='/admin' or self.path.startswith('/admin/'):
+            return self.dispatch_admin(post)
         if not post and self.path in ('/','/console.js','/console.css'):
             names={'/':('console.html','text/html'),'/console.js':('console.js','text/javascript'),
                    '/console.css':('console.css','text/css')}
@@ -166,7 +210,12 @@ def main():
     demo=os.environ.get('ARENA_DEMO')=='1'
     preflight(demo)
     store=Store(os.environ.get('ARENA_DB','private/arena.sqlite3'))
-    with Server(('127.0.0.1',int(os.environ.get('ARENA_PORT','8788'))),store,demo) as srv:
+    admin=None
+    if issuer:=os.environ.get('ARENA_ADMIN_ISSUER'):
+        from .admin import AdminAccess
+        admin=AdminAccess(issuer,os.environ['ARENA_ADMIN_AUDIENCE'],os.environ['ARENA_ADMIN_EMAIL'],
+                          os.environ['ARENA_ADMIN_ORIGIN'],os.environ['ARENA_ADMIN_PASSWORD_USER'])
+    with Server(('127.0.0.1',int(os.environ.get('ARENA_PORT','8788'))),store,demo,admin) as srv:
         srv.serve_forever()
 
 if __name__=='__main__':

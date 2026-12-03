@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理员登录 · Strategy Arena</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <link rel="stylesheet" href="/submit/console.css">
+  <script type="module" src="/js/theme.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <div class="top-block">
+      <header class="topbar">
+        <div class="container topbar-inner">
+          <a class="brand" href="/">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="M9 12l2 2 4-4"/>
+              </svg>
+            </span>
+            <span class="brand-title">Strategy Arena</span>
+          </a>
+          <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button">切换主题</button>
+        </div>
+      </header>
+      <div class="container hero admin-hero">
+        <h1>管理员后台</h1>
+      </div>
+    </div>
+    <main class="container admin-main">
+      <section class="panel admin-card admin-login" aria-labelledby="login-heading">
+        <div class="card-head">
+          <div>
+            <h2 id="login-heading">选择登录方式</h2>
+            <p class="section-sub">使用 Cloudflare 管理员账号，或使用后台专用密码。</p>
+          </div>
+        </div>
+        <div class="admin-actions">
+          <a class="btn btn-primary" href="./access/">Cloudflare 验证</a>
+          <a class="btn btn-secondary" href="./password/">密码登录</a>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

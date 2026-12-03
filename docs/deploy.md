@@ -79,6 +79,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
    - `arena.skr.moe` 的网关将 `/submit` 重定向到 `/submit/`，并将 `/submit/` 下的请求去掉该前缀后转发至回环地址 `127.0.0.1:8788`。CLI 可直接使用 `https://arena.skr.moe/submit`。
 3. **日常运维与检查点恢复**：
    - 发放邀请：`python -m arena.scheduler invite <group>`；查询进度：`python -m arena.scheduler status`；配置未来联赛参数：`python -m arena.scheduler configure deploy/league.example.json`。
+   - [管理员后台](https://arena.skr.moe/admin/) 可签发和重新签发邀请、查看小组与评测进度，以及对照今日与下次冻结的赛制。邀请码只在签发结果中显示，签发记录保存时间、操作者和组号。
    - 默认检查点间隔 `ARENA_CHECKPOINT_MATCHES=16`（可调 `1–128`）；强杀恢复最多重放 15 场已完成对局加 1 场进行中对局，不重打已记账种子。
 4. **保守容量基线**：
    - 建议先以 `ARENA_PARALLEL=1`、`ARENA_MAX_LIVE_GUESTS=52` 启动；需降载时**优先降低并行种子数，再考虑降低来宾缓存上限**（洗牌赛程下过低的缓存上限会剧增冷启动次数）。详见 [docs/performance.md](performance.md)。
@@ -86,6 +87,12 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
    - 若 Docker 重启或评测进程异常中止后残留带 `io.strategy-arena.eval-scope` 标签的容器，评测器将拒绝启动新批次（不影响时钟与发布服务）。运维须先停止评测 timer 与服务，核实容器来源后再定向清理，切勿批量删除无关容器。
 
 ---
+
+### 管理员后台
+
+- 在 Cloudflare 为 `arena.skr.moe/admin*` 添加不绑定 Worker 的路由，并为 `/admin` 路径启用严格源站 TLS 校验。将 Cloudflare Access 应用限定到 `arena.skr.moe/admin/access`，允许托管方账号登录。
+- 在可信主机的 API 运行环境安装 `deploy/admin-requirements.txt`，为 API 服务设置 `ARENA_ADMIN_ISSUER`、`ARENA_ADMIN_AUDIENCE`、`ARENA_ADMIN_EMAIL`、`ARENA_ADMIN_ORIGIN` 和 `ARENA_ADMIN_PASSWORD_USER`。应用收到 Cloudflare Access 令牌后核验签名、签发方、受众、有效期和管理员邮箱。
+- 在 Arena 的 TLS 虚拟主机中包含 [deploy/nginx.admin.conf](../deploy/nginx.admin.conf)，将密码以 bcrypt 哈希保存到仅 Nginx 服务可读的 `/etc/nginx/arena-admin.htpasswd`。密码入口通过 Nginx 校验后才向回环 API 写入管理员身份头。保留配置中的 `/submit/admin` 拦截，并保持 API 仅监听回环地址。
 
 ## 4. 上线前生产自检与闸门
 
