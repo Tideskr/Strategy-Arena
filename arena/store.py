@@ -38,7 +38,11 @@ CREATE TABLE IF NOT EXISTS runs(day TEXT PRIMARY KEY, manifest TEXT NOT NULL, st
 CREATE TABLE IF NOT EXISTS seeds(day TEXT NOT NULL, idx INTEGER NOT NULL, state TEXT, result TEXT, PRIMARY KEY(day,idx));
 CREATE TABLE IF NOT EXISTS settings(at INTEGER PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS retired(team INTEGER PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_invites(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, team INTEGER NOT NULL, action TEXT NOT NULL);
 """
+
+class InviteConflict(ValueError):
+    pass
 
 class Store:
     def __init__(self,path):
@@ -66,18 +70,23 @@ class Store:
             raise
         finally:
             db.close()
-    def invite(self,team):
+    def invite(self,team,*,actor=None,reissue=None):
         if not 1<=team<=9999:
             raise ValueError('invalid team number')
         with self.tx(True) as db:
             if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
                 raise ValueError('team retired; owner must resolve deletion first')
             exists=db.execute('SELECT 1 FROM teams WHERE id=?',(team,)).fetchone()
+            if reissue is not None and bool(exists)!=reissue:
+                raise InviteConflict('该组已存在，请从小组列表重新签发' if exists else '找不到该小组')
             if not exists and db.execute('SELECT COUNT(*) FROM teams WHERE id NOT IN (SELECT team FROM retired)').fetchone()[0]>=47:
                 raise ValueError('league is at its 47-team limit')
             raw=secrets.token_urlsafe(32)
             db.execute('INSERT INTO teams(id,invite) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET invite=excluded.invite',
                        (team,digest(raw.encode())))
+            if actor is not None:
+                db.execute('INSERT INTO admin_invites(at,actor,team,action) VALUES(?,?,?,?)',
+                           (now(),actor,team,'reissue' if exists else 'issue'))
         return raw
     def enroll(self,raw,at=None):
         with self.tx(True) as db:
@@ -195,6 +204,41 @@ class Store:
     def set_config(self, config):
         with self.tx(True) as db:
             db.execute('INSERT INTO settings VALUES(?,?)',(now(),dump(config)))
+    def admin_overview(self):
+        from .engine import DEFAULT
+        today=day_at(now())
+        tomorrow=(date.fromisoformat(today)+timedelta(days=1)).isoformat()
+        with self.tx() as db:
+            db.execute('BEGIN')
+            teams=[dict(row) for row in db.execute("""
+                SELECT t.id AS team, t.token IS NOT NULL AS activated, t.invite IS NOT NULL AS pending_invite,
+                       (SELECT name FROM team_names WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS name,
+                       COALESCE((SELECT active FROM membership WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1),0) AS active,
+                       (SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS version
+                  FROM teams t WHERE t.id NOT IN (SELECT team FROM retired) ORDER BY t.id
+            """)]
+            runs=[]
+            current=None
+            for row in db.execute("""
+                SELECT day,status,manifest,published,
+                       (SELECT COUNT(*) FROM seeds WHERE seeds.day=runs.day AND seeds.result IS NOT NULL) AS finished
+                  FROM runs ORDER BY day DESC LIMIT 14
+            """):
+                manifest=json.loads(row['manifest'])
+                if row['day']==today:
+                    current=manifest['config']
+                seed_count=len(manifest['seeds'])
+                runs.append(dict(day=row['day'],status=row['status'],published=bool(row['published']),
+                                 finished=seed_count if row['status']=='ready' else row['finished'],seed_count=seed_count))
+            def settings(day):
+                row=db.execute('SELECT config FROM settings WHERE at<? ORDER BY at DESC LIMIT 1',(cutoff(day),)).fetchone()
+                return json.loads(row['config']) if row else DEFAULT
+            def rule_view(config):
+                return config | {'fixed_seeds':config['fixed_seeds'] is not None}
+            current=rule_view(current if current is not None else settings(today))
+            next_rules=rule_view(settings(tomorrow))
+            audit=[dict(row) for row in db.execute('SELECT at,actor,team,action FROM admin_invites ORDER BY seq DESC LIMIT 8')]
+        return dict(teams=teams,runs=runs,today=today,next_day=tomorrow,rules=current,next_rules=next_rules,audit=audit)
     def cleanup(self, at=None):
         at=now() if at is None else at
         seven, thirty = at-7*86400*10**6,at-30*86400*10**6

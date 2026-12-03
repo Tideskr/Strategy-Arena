@@ -1,0 +1,131 @@
+from datetime import date, timedelta
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import urllib.error
+import urllib.request
+
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt import PyJWK, encode
+from jwt.algorithms import RSAAlgorithm
+
+from arena.admin import AdminAccess
+from arena.api import Server
+from arena.engine import DEFAULT, config_of
+from arena.sandbox import EXAMPLES
+from arena.store import Store, cutoff
+
+
+class AdminTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.jwk = PyJWK.from_json(RSAAlgorithm.to_jwk(cls.key.public_key()), algorithm='RS256')
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / 'private.sqlite3')
+        self.issuer = 'https://example.cloudflareaccess.com'
+        self.audience = 'arena-admin-app'
+        self.email = 'trustee@example.org'
+        self.origin = 'https://arena.example.org'
+        self.user = 'arena-admin'
+        self.admin = AdminAccess(self.issuer, self.audience, self.email, self.origin, self.user)
+        key = patch.object(self.admin.keys, 'get_signing_key_from_jwt', return_value=self.jwk)
+        key.start()
+        self.addCleanup(key.stop)
+        address = ('127.0.0.1', 0)
+        self.server = Server(address, self.store, True, self.admin)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': .01})
+        self.thread.start()
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def token(self, **change):
+        at = int(time.time())
+        claims = {'iss': self.issuer, 'aud': [self.audience], 'email': self.email, 'iat': at, 'exp': at + 300}
+        return encode(claims | change, self.key, algorithm='RS256', headers={'kid': 'arena-tests'})
+
+    def request(self, path, body=None, **headers):
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+            body = json.dumps(body).encode()
+        url = 'http://127.0.0.1:' + str(self.server.server_port) + path
+        request = urllib.request.Request(url, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=3) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as response:
+            with response:
+                return response.code, response.read()
+
+    def test_workspace_requires_either_verified_access_or_password_gateway(self):
+        self.assertIn('选择登录方式'.encode(), self.request('/admin/')[1])
+        overview = '/admin/workspace/api/overview'
+        self.assertEqual(self.request(overview)[0], 401)
+        self.assertEqual(self.request(overview, **{'X-Arena-Admin-User': 'wrong'})[0], 401)
+        self.assertEqual(self.request(overview, Authorization='Bearer ' + self.token())[0], 401)
+        for token in (
+            self.token(aud=['other-app']), self.token(email='another@example.org'),
+            self.token(iss='https://other.cloudflareaccess.com'), self.token(exp=1),
+            self.token() + 'invalid',
+        ):
+            self.assertEqual(self.request(overview, **{'Cf-Access-Jwt-Assertion': token})[0], 401)
+        self.assertEqual(self.request(overview, **{'Cf-Access-Jwt-Assertion': self.token()})[0], 200)
+        self.assertEqual(self.request(overview, **{'X-Arena-Admin-User': self.user})[0], 200)
+
+    def test_invite_requires_same_origin_and_audits_issue_and_reissue(self):
+        url = '/admin/workspace/api/invite'
+        access = {'Cf-Access-Jwt-Assertion': self.token()}
+        payload = {'group': 101, 'reissue': False}
+        self.assertEqual(self.request(url, payload, **access)[0], 403)
+        status, body = self.request(url, payload, Origin=self.origin, **access)
+        self.assertEqual(status, 201)
+        invite = json.loads(body)['invite']
+        self.assertEqual(self.request(url, payload, Origin=self.origin, **access)[0], 409)
+        status, body = self.request(url, {**payload, 'reissue': True}, Origin=self.origin,
+                                    **{'X-Arena-Admin-User': self.user})
+        self.assertEqual(status, 201)
+        replacement = json.loads(body)['invite']
+        with self.assertRaises(PermissionError):
+            self.store.enroll(invite)
+        self.assertEqual(self.store.enroll(replacement)['group'], 101)
+        with self.assertRaises(PermissionError):
+            self.store.enroll(replacement)
+        status, body = self.request('/admin/workspace/api/overview', **access)
+        self.assertEqual(status, 200)
+        self.assertNotIn(replacement.encode(), body)
+        overview = json.loads(body)
+        self.assertEqual([(row['actor'], row['action']) for row in overview['audit']],
+                         [(self.user, 'reissue'), (self.email, 'issue')])
+        self.assertEqual(overview['teams'][0]['activated'], 1)
+        self.assertEqual(overview['teams'][0]['pending_invite'], 0)
+
+    def test_overview_reads_frozen_rules_and_next_configuration(self):
+        day = '2026-11-21'
+        boundary = cutoff(day)
+        tomorrow = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+        self.store.enroll(self.store.invite(101), at=boundary - 2)
+        with patch('arena.store.now', return_value=boundary - 1):
+            self.store.rename(101, '晨星')
+            self.store.submit(101, EXAMPLES['allc'])
+        self.store.freeze(day, DEFAULT, {}, boundary)
+        with patch('arena.store.now', return_value=boundary + 1):
+            self.store.set_config(config_of({'rounds': 4, 'seed_count': 1, 'fixed_seeds': [123]}))
+            view = self.store.admin_overview()
+        self.assertEqual(view['next_day'], tomorrow)
+        self.assertEqual(view['rules']['rounds'], 8)
+        self.assertEqual(view['next_rules']['rounds'], 4)
+        self.assertIs(view['next_rules']['fixed_seeds'], True)
+        self.assertEqual(view['runs'][0]['finished'], 0)
+        self.assertEqual(view['runs'][0]['seed_count'], 5)
+        self.assertEqual(view['teams'][0]['name'], '晨星')

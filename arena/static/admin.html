@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理员后台 · Strategy Arena</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <link rel="stylesheet" href="/submit/console.css">
+  <script type="module" src="/js/theme.js"></script>
+  <script type="module" src="./admin.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <div class="top-block">
+      <header class="topbar">
+        <div class="container topbar-inner">
+          <a class="brand" href="/admin/">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="M9 12l2 2 4-4"/>
+              </svg>
+            </span>
+            <span class="brand-title">Strategy Arena</span>
+          </a>
+          <div class="topbar-right admin-actions">
+            <a class="btn btn-ghost btn-sm" href="/">公开榜单</a>
+            <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button">切换主题</button>
+          </div>
+        </div>
+      </header>
+      <div class="container hero admin-hero">
+        <h1>管理员后台</h1>
+        <nav class="admin-actions" aria-label="后台导航">
+          <a class="btn btn-ghost btn-sm" href="#teams">小组与邀请码</a>
+          <a class="btn btn-ghost btn-sm" href="#runs">评测进度</a>
+          <a class="btn btn-ghost btn-sm" href="#rules">联赛设置</a>
+        </nav>
+      </div>
+    </div>
+
+    <main class="container admin-main">
+      <div class="admin-status admin-actions">
+        <p id="admin-status" role="status">正在读取联赛数据…</p>
+        <button id="refresh-admin" class="btn btn-secondary btn-sm" type="button">刷新</button>
+      </div>
+      <p id="admin-error" class="inline-alert inline-alert-error" role="alert" hidden></p>
+
+      <div id="admin-content" class="workspace" hidden>
+        <section id="teams" class="panel admin-card" aria-labelledby="teams-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="teams-heading">小组与邀请码</h2>
+              <p id="teams-total" class="section-sub"></p>
+            </div>
+          </div>
+          <form id="invite-form" class="field admin-field">
+            <label for="issue-group">为新小组签发邀请码</label>
+            <div class="input-with-action">
+              <input id="issue-group" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="小组编号" required>
+              <button id="issue-invite" class="btn btn-primary" type="submit">签发邀请码</button>
+            </div>
+          </form>
+          <div id="issued-invite" class="inline-alert inline-alert-success" hidden>
+            <strong id="issued-heading"></strong>
+            <code id="issued-code" class="mono admin-invite-code"></code>
+            <div class="admin-actions">
+              <button id="copy-invite" class="btn btn-secondary btn-sm" type="button">复制发给小组的信息</button>
+              <button id="hide-invite" class="btn btn-ghost btn-sm" type="button">收起</button>
+            </div>
+          </div>
+          <div class="field admin-field admin-search">
+            <label for="team-query">查找小组</label>
+            <input id="team-query" type="text" autocomplete="off" placeholder="输入组名或组号">
+          </div>
+          <div class="table-wrap" tabindex="0" aria-label="小组列表">
+            <table class="versions-table admin-table">
+              <thead><tr>
+                <th scope="col">组号</th><th scope="col">组名</th><th scope="col">参赛状态</th>
+                <th scope="col">待使用邀请码</th><th scope="col">生效版本</th><th scope="col" class="col-action">操作</th>
+              </tr></thead>
+              <tbody id="teams-body"></tbody>
+            </table>
+          </div>
+          <details class="admin-audit">
+            <summary>最近签发记录</summary>
+            <div class="table-wrap" tabindex="0" aria-label="邀请码签发记录">
+              <table class="versions-table admin-table">
+                <thead><tr><th scope="col">北京时间</th><th scope="col">管理员</th><th scope="col">组号</th><th scope="col">操作</th></tr></thead>
+                <tbody id="audit-body"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <section id="runs" class="panel admin-card" aria-labelledby="runs-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="runs-heading">评测进度</h2>
+              <p id="today-run" class="section-sub"></p>
+            </div>
+          </div>
+          <div class="table-wrap" tabindex="0" aria-label="最近评测">
+            <table class="versions-table admin-table">
+              <thead><tr><th scope="col">比赛日期</th><th scope="col">状态</th><th scope="col">完成种子</th><th scope="col">发布情况</th></tr></thead>
+              <tbody id="runs-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="rules" class="panel admin-card" aria-labelledby="rules-heading">
+          <div class="card-head">
+            <div>
+              <h2 id="rules-heading">联赛设置</h2>
+              <p id="next-freeze" class="section-sub"></p>
+            </div>
+          </div>
+          <div class="table-wrap" tabindex="0" aria-label="联赛规则">
+            <table class="versions-table admin-table">
+              <thead><tr><th scope="col">规则</th><th scope="col">当前赛程</th><th scope="col">下次冻结</th></tr></thead>
+              <tbody id="rules-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
