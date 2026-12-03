@@ -63,7 +63,7 @@ function renderTeams() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn btn-secondary btn-xs';
-    button.textContent = '重新签发';
+    button.textContent = '补发';
     button.setAttribute('aria-label', `为第 ${team.team} 组重新签发`);
     button.addEventListener('click', () => {
       if (busy) return;
