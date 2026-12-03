@@ -102,14 +102,15 @@ def main():
             st,body=public('/api/league?day='+day)
             result=json.loads(body)
             assert st==200 and [x['score'] for x in result['rows']]==[120,-170] and result['seeds']==[71],result
-            assert result['rows'][0]['name']=='晨星' and 'name' not in result['rows'][1]
+            names={row['group']:row.get('name') for row in result['rows']}
+            assert names=={1:'晨星',2:None},names
             assert 'sha256' not in result and 'errors' not in result
             st,body=public('/api/proof?day='+day)
             assert st==200
             proof=json.loads(body)
             assert result['verification']=='signed' and result['proof']==proof
             final=verify(proof,public_key,day)
-            assert final['rows'][0]['name']=='晨星'
+            assert {row['group']:row.get('name') for row in final['rows']}==names
             assert final['manifest']['games_per_group']==1
             assert final['manifest']['rules_version']=='arena-rules-2'
             assert 'players' not in final['manifest'] and 'sha256' not in final['manifest']
@@ -126,7 +127,7 @@ def main():
             st,body=public('/api/league?day='+next_day)
             result=json.loads(body)
             assert st==200 and [(x['score'],x['rank']) for x in result['rows']]==[(-45,1),(-45,1)],result
-            assert result['rows'][0]['name']=='新晨星'
+            assert {row['group']:row.get('name') for row in result['rows']}=={1:'新晨星',2:None}
             assert json.loads(public('/api/proof?day='+day)[1])==proof
             print('PASS: private enrol/upload -> day 1 freeze -> embargo -> signed D1 publication + verification -> update -> day 2 leaderboard')
         finally:
