@@ -63,6 +63,8 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 > [!NOTE]
 > 本仓库的 `Deploy Arena public site` 工作流可在 `main` 的 CI 成功后更新 `arena.skr.moe`，也可手动运行。在 GitHub 的 `arena-public` 环境中配置 `CLOUDFLARE_ACCOUNT_ID`、`ARENA_D1_ID` 两个变量和 `CLOUDFLARE_API_TOKEN` 密钥，并将环境限制到 `main`。工作流沿用现有 D1、同步令牌和榜单签名公钥；评测进程及私钥仍由独立托管方管理。
 
+`arena.skr.moe` 的代理 DNS 记录指向托管主机。Cloudflare 将 `arena.skr.moe/*` 交给榜单 Worker，并以一条不绑定脚本的 `arena.skr.moe/submit*` 路由将控制台请求交给托管主机。
+
 ---
 
 ## 3. 可信服务运行、守护与容量配置
@@ -74,6 +76,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 2. **启用 systemd 服务与反向代理**：
    - 安装 [deploy/](../deploy/) 下的 systemd 单元并核对 Python 路径：启动 `strategy-arena-api.service`，启用 `strategy-arena-tick.timer`（每分钟第 0 秒执行冻结与发布同步）和 `strategy-arena-worker.timer`（第 15 秒独立执行/恢复评测）。
    - 参照 [deploy/nginx.example.conf](../deploy/nginx.example.conf) 配置可信 TLS 网关、36 KiB 请求体上限、速率/并发限制与缓冲，确保日志不记录 `Authorization` 头、请求体或源码内容。
+   - `arena.skr.moe` 的网关将 `/submit` 重定向到 `/submit/`，并将 `/submit/` 下的请求去掉该前缀后转发至回环地址 `127.0.0.1:8788`。CLI 可直接使用 `https://arena.skr.moe/submit`。
 3. **日常运维与检查点恢复**：
    - 发放邀请：`python -m arena.scheduler invite <group>`；查询进度：`python -m arena.scheduler status`；配置未来联赛参数：`python -m arena.scheduler configure deploy/league.example.json`。
    - 默认检查点间隔 `ARENA_CHECKPOINT_MATCHES=16`（可调 `1–128`）；强杀恢复最多重放 15 场已完成对局加 1 场进行中对局，不重打已记账种子。

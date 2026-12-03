@@ -102,7 +102,7 @@ async function api(path, { method = 'GET', data, contentType = 'application/json
 
   let response;
   try {
-    response = await fetch(`/api/${path}`, {
+    response = await fetch(`./api/${path}`, {
       method,
       headers,
       credentials: 'omit',
@@ -729,7 +729,7 @@ function bindEvents() {
 }
 
 /* ---------- Boot ---------- */
-$('host-origin').textContent = window.location.host || window.location.origin;
+$('host-origin').textContent = new URL('.', window.location.href).href;
 initTheme();
 bindEvents();
 updateClocks();

@@ -24,7 +24,7 @@ binding.database_id = databaseId;
 config.keep_vars = true;
 config.workers_dev = false;
 config.preview_urls = false;
-config.routes = [{ pattern: 'arena.skr.moe', custom_domain: true }];
+config.routes = [{ pattern: 'arena.skr.moe/*', zone_name: 'skr.moe' }];
 if (process.env.ARENA_SIGNING_PUBLIC_KEYS) {
   config.vars = { ...config.vars, ARENA_SIGNING_PUBLIC_KEYS: process.env.ARENA_SIGNING_PUBLIC_KEYS };
 }

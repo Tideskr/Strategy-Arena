@@ -1,4 +1,4 @@
-"""Independent CLI; the trusted origin is supplied by the user, never by the Worker."""
+"""CLI for the trusted console URL supplied by the user."""
 import argparse
 import getpass
 import hashlib
@@ -13,8 +13,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def request(origin,path,method,token=None,data=None,mime='application/json',local=False):
     u=urlsplit(origin)
-    if (u.scheme!='https' and not (local and u.scheme=='http' and u.hostname in ('localhost','127.0.0.1'))) or not u.hostname or u.username or u.password or u.path not in ('','/') or u.query or u.fragment:
-        raise ValueError('must be the independently verified HTTPS origin')
+    if (u.scheme!='https' and not (local and u.scheme=='http' and u.hostname in ('localhost','127.0.0.1'))) or not u.hostname or u.username or u.password or u.path not in ('','/','/submit','/submit/') or u.query or u.fragment:
+        raise ValueError('must be the independently verified console URL')
     h = {'Content-Type':mime}
     if token:
         h['Authorization']='Bearer '+token
