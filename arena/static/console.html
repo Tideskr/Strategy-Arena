@@ -27,6 +27,7 @@
           </div>
 
           <div class="topbar-right">
+            <a class="btn btn-ghost btn-sm" href="/help/">参赛指南</a>
             <div class="meta-inline" title="提交前请核对控制台网址是否与托管方公布的一致">
               <span class="host-dot" aria-hidden="true"></span>
               <span class="meta-label">入口</span>
@@ -206,6 +207,17 @@
             </div>
           </div>
         </section>
+
+        <form id="team-name-form" class="panel team-name-card">
+          <div class="field">
+            <label for="team-name-input">公开小组名称</label>
+            <div class="input-with-action">
+              <input id="team-name-input" type="text" autocomplete="off" aria-describedby="team-name-hint" required>
+              <button id="team-name-save" class="btn btn-secondary" type="submit">保存名称</button>
+            </div>
+            <p id="team-name-hint" class="field-hint">最多 12 个字符，可用汉字、英文字母、数字、空格及 · _ -。改名在下次冻结后随新榜单公开。</p>
+          </div>
+        </form>
 
         <div class="workspace-grid">
           <!-- Left: strategy submission (primary action) -->

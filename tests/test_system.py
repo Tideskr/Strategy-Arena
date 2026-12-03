@@ -71,6 +71,27 @@ class Integration(unittest.TestCase):
         self.assertEqual(c['id'],m2['players']['10']['version'])
         self.assertEqual(b['id'],m2['players']['11']['version'])
         self.assertEqual([x['score'] for x in evaluate(self.db,m2,True,1)['rows']],[-45,-45])
+    def test_team_names_are_authenticated_and_frozen_at_midnight(self):
+        name='甲'*12
+        with patch('arena.store.now',return_value=self.ts-1):
+            t1,t2=self.enroll(101),self.enroll(102)
+            self.db.submit(101,EXAMPLES['allc'])
+            self.db.submit(102,EXAMPLES['alld'])
+            self.api('name',{'name':name},status=401)
+            self.api('name',{'name':name,'group':102},t1,status=400)
+            self.assertEqual(self.api('name',{'name':' '+name+' '},t1),{'name':name})
+            for invalid in ('甲'*13,'  ·-  ','<甲>','甲\n'):
+                self.api('name',{'name':invalid},t1,status=400)
+            self.assertEqual(self.api('me',token=t1)['name'],name)
+            self.assertIsNone(self.api('me',token=t2)['name'])
+        with patch('arena.store.now',return_value=self.ts):
+            self.assertEqual(self.api('name',{'name':'晨星-2'},t1),{'name':'晨星-2'})
+        frozen=self.db.freeze(self.d,self.cfg,revision(True),self.ts+1)
+        self.assertEqual(frozen['team_names'],{'101':name})
+        next_day='2026-11-22'
+        self.assertEqual(self.db.freeze(next_day,self.cfg,revision(True),cutoff(next_day))['team_names'],
+                         {'101':'晨星-2'})
+        self.assertEqual(self.db.freeze(self.d,self.cfg,revision(True),self.ts+2),frozen)
     def test_no_source_or_unauthenticated_upload(self):
         self.api('strategy',EXAMPLES['allc'],status=401,raw=True)
         t=self.enroll(21)

@@ -59,6 +59,11 @@ function el(tag, className, text) {
   return node;
 }
 
+function groupLabel(row) {
+  const number = `第 ${row.group} 组`;
+  return row.name ? `${row.name} · ${number}` : number;
+}
+
 function svgEl(tag, attrs = {}) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -199,8 +204,8 @@ export function renderLeader({ rows, gamesPerGroup }) {
   const tiedAtTop = ordered.filter((r) => r.score === leader.score).length;
 
   document.getElementById('leader-group').textContent = tiedAtTop > 1
-    ? `第 ${leader.group} 组 等 ${tiedAtTop} 组`
-    : `第 ${leader.group} 组`;
+    ? `${groupLabel(leader)} 等 ${tiedAtTop} 组`
+    : groupLabel(leader);
 
   const scoreEl = document.getElementById('leader-score');
   scoreEl.textContent = formatSignedInt(leader.score);
@@ -234,9 +239,9 @@ export function renderStandingsTable({
   const emptyFilterMsg = document.getElementById('empty-filter-msg');
   const filterCount = document.getElementById('filter-count');
 
-  const query = searchQuery.trim();
+  const query = searchQuery.trim().toLowerCase();
   const filtered = query
-    ? rows.filter((r) => String(r.group).includes(query))
+    ? rows.filter((r) => String(r.group).includes(query) || r.name?.toLowerCase().includes(query))
     : rows.slice();
 
   const dir = sortDir === 'asc' ? 1 : -1;
@@ -297,7 +302,7 @@ export function renderStandingsTable({
     const tdGroup = el('td', 'col-group');
     const groupStack = el('div', 'group-stack');
     const groupWrap = el('div', 'group-cell');
-    groupWrap.append(el('span', 'group-name', `第 ${row.group} 组`));
+    groupWrap.append(el('span', 'group-name', groupLabel(row)));
     if (isPinned) {
       groupWrap.append(el('span', 'pin-tag', '已关注'));
     }

@@ -1,4 +1,5 @@
 import { getScheduleTiming } from './js/time.js';
+import './js/theme.js';
 import { buildCliVerifyCommand, verifyProofInBrowser } from './js/verify.js';
 import {
   STATUS_META,
@@ -20,30 +21,6 @@ const state = {
   pinnedGroup: null,
   requestSeq: 0,
 };
-
-/* ---------- Theme Management ---------- */
-function initTheme() {
-  try {
-    const saved = localStorage.getItem('arena-theme');
-    if (saved === 'light' || saved === 'dark') {
-      document.documentElement.dataset.theme = saved;
-    }
-  } catch {
-    // Ignore storage restrictions in private browsing modes.
-  }
-
-  $('theme-toggle').addEventListener('click', () => {
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const current = document.documentElement.dataset.theme || (prefersDark ? 'dark' : 'light');
-    const next = current === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem('arena-theme', next);
-    } catch {
-      // Ignore storage restrictions.
-    }
-  });
-}
 
 /* ---------- Toast Feedback ---------- */
 function showToast(message, kind = 'info') {
@@ -378,7 +355,6 @@ function bindEvents() {
 }
 
 /* ---------- Boot ---------- */
-initTheme();
 bindEvents();
 updateClock();
 window.setInterval(updateClock, 1000);

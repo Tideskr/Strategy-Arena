@@ -1,5 +1,5 @@
 type Env = { DB:D1Database; ASSETS:Fetcher; ARENA_PUBLISH_TOKEN?:string; ARENA_SIGNING_PUBLIC_KEYS?:string };
-type Row = {group:number;score:number;rank:number};
+type Row = {group:number;score:number;rank:number;name?:string};
 type Proof = {algorithm:'Ed25519';key_id:string;payload:string;signature:string};
 type Manifest = {rules_version:string;evaluator_sha256:string;sandbox_sha256:string|null;execution_mode:'demo'|'runsc';
   baselines:Record<string,number>;games_per_group:number;total_matches:number;
@@ -39,14 +39,18 @@ export function parse(value:unknown, at:number):Snapshot|null {
   let prior=Infinity, rankIndex=0, previousGroup=0;
   pub.rows=[];
   for (const [i,row] of rows.entries()) {
-    if (!record(row)||Object.keys(row).length!==3) return null;
-    const {group,rank,score}=row;
+    if (!record(row)) return null;
+    const {group,rank,score,name}=row;
+    const named=Object.hasOwn(row,'name');
+    if (Object.keys(row).length!==(named?4:3)) return null;
+    if (named&&(typeof name!=='string'||name.length>12||name.trim()!==name||
+        /[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff ·_-]/u.test(name)||!/[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]/u.test(name))) return null;
     if (!int(group,1,9999)||seen.has(group)||!int(score,-100_000_000,100_000_000)||!int(rank,1,47)||
         score>prior||(score===prior&&group<=previousGroup)) return null;
     if(score!==prior) rankIndex=i+1;
     if(rank!==rankIndex) return null;
     seen.add(group);prior=score;previousGroup=group;
-    pub.rows.push({group,rank,score});
+    pub.rows.push(typeof name==='string'?{group,rank,score,name}:{group,rank,score});
   }
   pub.seeds=seeds;
   return pub;
