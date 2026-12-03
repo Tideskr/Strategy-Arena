@@ -29,10 +29,6 @@ if (process.env.ARENA_SIGNING_PUBLIC_KEYS) {
   config.vars = { ...config.vars, ARENA_SIGNING_PUBLIC_KEYS: process.env.ARENA_SIGNING_PUBLIC_KEYS };
 }
 
-const htmlPath = 'public/index.html';
-const html = readFileSync(htmlPath, 'utf8');
-const trial = '<p>合成策略试运行。榜单只展示示例数据，暂不开放参赛。</p>';
-if (!html.includes('</header>')) throw new Error('The public page is missing its header.');
 const deployConfig = `.arena-deploy-${process.pid}.json`;
 
 function wrangler(...args) {
@@ -44,10 +40,8 @@ function wrangler(...args) {
 
 writeFileSync(deployConfig, JSON.stringify(config), { flag: 'wx' });
 try {
-  writeFileSync(htmlPath, html.replace('</header>', `${trial}</header>`));
   wrangler('d1', 'migrations', 'apply', 'DB', '--remote');
   wrangler('deploy');
 } finally {
-  writeFileSync(htmlPath, html);
   unlinkSync(deployConfig);
 }
