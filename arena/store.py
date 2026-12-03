@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import time
@@ -28,6 +29,7 @@ def dump(data):
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS teams(id INTEGER PRIMARY KEY, token TEXT UNIQUE, invite TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS team_names(seq INTEGER PRIMARY KEY, team INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS membership(seq INTEGER PRIMARY KEY, team INTEGER NOT NULL, at INTEGER NOT NULL, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY, team INTEGER NOT NULL, hash TEXT NOT NULL, code BLOB, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS selected(seq INTEGER PRIMARY KEY, team INTEGER NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL);
@@ -93,6 +95,15 @@ class Store:
             if r is None:
                 raise PermissionError()
             return r['id']
+    def rename(self,team,raw):
+        name=raw.strip(' ')
+        if (not re.fullmatch(r'[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff ·_-]{1,12}',name)
+                or not re.search(r'[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]',name)):
+            raise ValueError('组名须为 1–12 个字符，包含汉字、英文字母或数字，可使用空格及 · _ -')
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            db.execute('INSERT INTO team_names(team,at,name) VALUES(?,?,?)',(team,now(),name))
+        return name
     def member(self,team,active,at=None):
         with self.tx(True) as db:
             self.assert_live(db,team)
@@ -130,6 +141,7 @@ class Store:
     def console(self,team):
         with self.tx() as db:
             self.assert_live(db,team)
+            name=db.execute('SELECT name FROM team_names WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             current=db.execute('SELECT version FROM selected WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             versions=[dict(x) for x in db.execute('SELECT id,hash AS sha256,created FROM versions WHERE team=? AND code IS NOT NULL ORDER BY id DESC LIMIT 100',(team,))]
@@ -138,7 +150,7 @@ class Store:
             group=str(team)
             frozen=json.loads(r['manifest'])['players'].get(group) if r else None
             report=json.loads(r['result'])['errors'].get(group,{}) if r and r['result'] and now()>=cutoff(day_at(now()),8) else {}
-            return dict(group=team,active=bool(active and active[0]),current=current[0] if current else None,
+            return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),current=current[0] if current else None,
                         versions=versions,events=events,frozen=frozen,errors=report)
     def freeze(self,day,config,revision,at=None):
         from .sandbox import EXAMPLES
@@ -153,6 +165,7 @@ class Store:
             if configured:
                 config=json.loads(configured[0])
             players={}
+            team_names={}
             for (team,) in db.execute('SELECT id FROM teams').fetchall():
                 a=db.execute('SELECT active FROM membership WHERE team=? AND at<? ORDER BY at DESC,seq DESC LIMIT 1',(team,boundary)).fetchone()
                 v=db.execute('SELECT v.id,v.hash, v.code IS NOT NULL AS available FROM selected s JOIN versions v ON v.id=s.version WHERE s.team=? AND s.at<? ORDER BY s.at DESC,s.seq DESC LIMIT 1',(team,boundary)).fetchone()
@@ -160,6 +173,9 @@ class Store:
                     if not v['available']:
                         raise RuntimeError('frozen version has been removed')
                     players[str(team)]=dict(version=v['id'],sha256=v['hash'])
+                    name=db.execute('SELECT name FROM team_names WHERE team=? AND at<? ORDER BY at DESC,seq DESC LIMIT 1',(team,boundary)).fetchone()
+                    if name:
+                        team_names[str(team)]=name[0]
             for i,name in enumerate(sorted(config['baselines']),10000):
                 players[str(i)]=dict(example=name,sha256=digest(EXAMPLES[name]),weight=config['baselines'][name])
             seedlist=config['fixed_seeds']
@@ -171,6 +187,8 @@ class Store:
                         seedlist.append(v)
             m=dict(day=day, players=players, config=config, seeds=seedlist, revision=revision,
                    publish_at=cutoff(day,8), timeout_ms=500, error_limit=3)
+            if team_names:
+                m['team_names']=team_names
             db.execute("INSERT INTO runs(day,manifest,status) VALUES(?,?,'frozen')",(day,dump(m)))
             db.executemany('INSERT INTO seeds(day,idx) VALUES(?,?)',[(day,i) for i in range(len(seedlist))])
             return m

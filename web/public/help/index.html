@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>参赛指南 · Strategy Arena</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/js/theme.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar top-block">
+      <div class="container topbar-inner">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+              <path d="M12 12l8-4.5"/>
+              <path d="M12 12v9"/>
+              <path d="M12 12L4 7.5"/>
+            </svg>
+          </span>
+          <span class="brand-title">Strategy Arena</span>
+        </a>
+        <div class="topbar-meta">
+          <a class="topbar-guide" href="/">公开总榜</a>
+          <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题" title="切换主题">
+            <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="panel help-content">
+      <h1>参赛指南</h1>
+      <p>收到邀请码后，激活小组并提交第一份 Python 策略。每场联赛按北京时间结算。</p>
+      <a class="btn btn-primary" href="/submit/">打开小组控制台</a>
+
+      <ol class="help-steps">
+        <li>
+          <h2>激活小组并保存访问令牌</h2>
+          <p>打开小组控制台，选择「邀请码激活」，粘贴托管方私发的一次性邀请码。立即复制并妥善保存新签发的访问令牌。之后选择「令牌登录」，使用同一令牌进入本组控制台。</p>
+        </li>
+        <li>
+          <h2>设置公开组名</h2>
+          <p>登录后填写「公开小组名称」并保存，最多 12 个字符。榜单会把组名和固定组号一起显示，例如「晨星 · 第 101 组」。北京时间 00:00 冻结时记录当时的组名，后续改名会反映在下一次冻结后的榜单。</p>
+        </li>
+        <li>
+          <h2>上传并确认策略通过验证</h2>
+          <p>上传 UTF-8 编码的单个 <code>.py</code> 文件，大小上限 32 KiB。策略入口是 <code>strategy</code>，评测时传入 9 个位置参数。返回 <code>"c"</code> 表示合作，返回 <code>"b"</code> 表示背叛。可将下面这份始终合作的策略保存为 <code>strategy.py</code> 后上传。</p>
+          <pre class="help-code"><code>def strategy(*args):
+    return "c"</code></pre>
+          <p>提交后查看「当前生效版本」是否显示新版本。如果验证失败，按控制台提示修正后重新上传。</p>
+        </li>
+        <li>
+          <h2>确认参赛状态并查看榜单</h2>
+          <p>控制台显示「已参赛」且有有效版本的小组，会使用北京时间 00:00 前最后生效的版本参加当日评测。00:00 及之后的更新留到下次冻结。北京时间 08:00 起，评测完成后即可在<a href="/">公开总榜</a>按组名或组号查找成绩。</p>
+        </li>
+      </ol>
+
+      <section class="help-faq" aria-labelledby="credential-help">
+        <h2 id="credential-help">邀请码或访问令牌遗失</h2>
+        <p>通过收到邀请码的同一渠道联系托管方，提供你的组号并请其重新签发。新邀请码激活后，请保存新令牌。</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

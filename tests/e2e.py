@@ -69,6 +69,8 @@ def main():
                 time.sleep(.25)
             else: raise RuntimeError('Worker startup timed out')
             assert '策略联赛' in public('/')[1].decode()
+            status,help_body=public('/help/')
+            assert status==200 and '参赛指南' in help_body.decode() and b'href="/submit/"' in help_body
             assert public('/api/strategy')[0]==404
             assert public('/api/import',{})[0]==401
             assert public('/cdn-cgi/local/scheduled')[0]==200
@@ -84,11 +86,13 @@ def main():
             from unittest.mock import patch
             with patch('arena.store.now',return_value=before):
                 ta,tb=[own('enroll',{'invite':store.invite(n)})['token'] for n in [1,2]]
+                assert own('name',{'name':'晨星'},ta)=={'name':'晨星'}
                 v=own('strategy',EXAMPLES['allc'],ta,True)
                 own('strategy',EXAMPLES['alld'],tb,True)
             freeze=store.freeze(day,cfg,revision(True),cutoff(day))
             with patch('arena.store.now',return_value=cutoff(day)+1):
                 v_new=own('strategy',EXAMPLES['alld'],ta,True)
+                own('name',{'name':'新晨星'},ta)
             assert freeze['players']['1']['version']==v['id']
             evaluate(store,freeze,True,1)
             sync(store,day,cutoff(day,8)-1,address,token)
@@ -98,12 +102,14 @@ def main():
             st,body=public('/api/league?day='+day)
             result=json.loads(body)
             assert st==200 and [x['score'] for x in result['rows']]==[120,-170] and result['seeds']==[71],result
+            assert result['rows'][0]['name']=='晨星' and 'name' not in result['rows'][1]
             assert 'sha256' not in result and 'errors' not in result
             st,body=public('/api/proof?day='+day)
             assert st==200
             proof=json.loads(body)
             assert result['verification']=='signed' and result['proof']==proof
             final=verify(proof,public_key,day)
+            assert final['rows'][0]['name']=='晨星'
             assert final['manifest']['games_per_group']==1
             assert final['manifest']['rules_version']=='arena-rules-2'
             assert 'players' not in final['manifest'] and 'sha256' not in final['manifest']
@@ -120,6 +126,8 @@ def main():
             st,body=public('/api/league?day='+next_day)
             result=json.loads(body)
             assert st==200 and [(x['score'],x['rank']) for x in result['rows']]==[(-45,1),(-45,1)],result
+            assert result['rows'][0]['name']=='新晨星'
+            assert json.loads(public('/api/proof?day='+day)[1])==proof
             print('PASS: private enrol/upload -> day 1 freeze -> embargo -> signed D1 publication + verification -> update -> day 2 leaderboard')
         finally:
             srv.shutdown();srv.server_close();t.join()

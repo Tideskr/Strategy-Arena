@@ -446,6 +446,10 @@ button, input { font: inherit; color: inherit; }
 .input-with-action { display: flex; gap: 0.6rem; }
 .input-with-action .btn { height: 2.9rem; }
 .field-hint { margin: 0; font-size: 0.875rem; color: var(--text-muted); }
+.team-name-card { padding: 1rem 1.25rem; }
+.team-name-card .field { margin-bottom: 0; max-width: 32rem; }
+.team-name-card input { min-width: 0; }
+.team-name-card .btn { flex-shrink: 0; }
 
 .auth-aside {
   background: var(--navy-900);

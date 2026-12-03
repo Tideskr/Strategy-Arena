@@ -72,6 +72,11 @@ def build_publication(publication, manifest):
         sandbox_digest=None
     payload={k:publication[k] for k in ('day','status','groups','rounds','seed_count','aggregation','seeds')}
     payload['rows']=[{k:r[k] for k in ('group','score','rank')} for r in publication['rows']]
+    names=manifest.get('team_names',{})
+    for row in payload['rows']:
+        name=names.get(str(row['group']))
+        if name is not None:
+            row['name']=name
     payload['protocol']=PROTOCOL
     payload['manifest']={
         'rules_version': rev.get('rules_version','arena-rules-1'),

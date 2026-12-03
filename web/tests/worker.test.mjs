@@ -62,4 +62,16 @@ test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifes
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,games_per_group:9}}),release,pin),null);
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,sources:['private']}}),release,pin),null);
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,mask_probability:'0.01e-10'}}),release,pin)!==null,true);
+
+  const name='晨'.repeat(12);
+  const named={...payload,rows:[{...payload.rows[0],name},payload.rows[1]]};
+  a.deepEqual((await verifySigned(seal(named),release,pin)).rows,named.rows);
+  for (const invalid of ['晨'.repeat(13),' 晨','晨\n','_-·','<晨>']) {
+    const invalidNamed={...payload,rows:[{...payload.rows[0],name:invalid},payload.rows[1]]};
+    a.equal(await verifySigned(seal(invalidNamed),release,pin),null);
+  }
+  const full={...payload,groups:47,
+    rows:Array.from({length:47},(_,i)=>({group:9901+i,score:100-i,rank:i+1,name})),
+    manifest:{...payload.manifest,games_per_group:368,total_matches:8648}};
+  a.deepEqual((await verifySigned(seal(full),release,pin)).rows,full.rows);
 });

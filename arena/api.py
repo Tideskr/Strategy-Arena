@@ -97,6 +97,15 @@ class Handler(BaseHTTPRequestHandler):
         team=db.authenticate(auth[7:])
         if not post and self.path=='/api/me':
             return self.response(200,db.console(team))
+        if post and self.path=='/api/name':
+            body=doc()
+            if set(body)!={'name'} or not isinstance(body['name'],str):
+                raise ValueError()
+            try:
+                name=db.rename(team,body['name'])
+            except ValueError as error:
+                raise HTTPError(400,str(error)) from None
+            return self.response(200,{'name':name})
         if post and self.path=='/api/membership':
             body=doc()
             if set(body)!={'active'} or type(body['active']) is not bool:

@@ -157,6 +157,7 @@ function signOut(notice = '已退出登录，访问令牌已从页面内存清�
   clearSelectedFile();
   $('token-input').value = '';
   $('invite-input').value = '';
+  $('team-name-input').value = '';
   $('new-token-banner').hidden = true;
   $('issued-token-value').textContent = '';
   $('versions-body').replaceChildren();
@@ -173,9 +174,13 @@ function shortHash(hex) {
 }
 
 function renderProfile(profile) {
+  if (profile.group !== session.profile?.group || profile.name !== session.profile?.name) {
+    $('team-name-input').value = profile.name ?? '';
+  }
   session.profile = profile;
 
-  $('team-heading').textContent = `第 ${profile.group} 组`;
+  const groupLabel = `第 ${profile.group} 组`;
+  $('team-heading').textContent = profile.name ? `${profile.name} · ${groupLabel}` : groupLabel;
 
   const badge = $('membership-badge');
   badge.className = `status-badge ${profile.active ? 'status-active' : 'status-inactive'}`;
@@ -633,6 +638,32 @@ function bindEvents() {
 
   // Header & Workspace actions
   $('signout-btn').addEventListener('click', () => signOut());
+
+  $('team-name-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const input = $('team-name-input');
+    const name = input.value.replace(/^ +| +$/g, '');
+    if (name.length > 12 || /[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff ·_-]/u.test(name)
+        || !/[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]/u.test(name)) {
+      showToast('请输入 1–12 个字符，包含汉字、英文字母或数字', 'error');
+      input.focus();
+      return;
+    }
+    const token = session.token;
+    const button = $('team-name-save');
+    button.disabled = true;
+    try {
+      const saved = await api('name', { method: 'POST', data: { name } });
+      if (session.token !== token) return;
+      renderProfile({ ...session.profile, name: saved.name });
+      input.value = saved.name;
+      showToast('组名已保存，下次冻结后随新榜单公开', 'success');
+    } catch (err) {
+      if (session.token === token) showToast(err.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   $('refresh-me-btn').addEventListener('click', async () => {
     const btn = $('refresh-me-btn');
