@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@700;900&display=swap">
-  <link rel="stylesheet" href="/console.css">
-  <script type="module" src="/console.js"></script>
+  <link rel="stylesheet" href="./console.css">
+  <script type="module" src="./console.js"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -27,9 +27,9 @@
           </div>
 
           <div class="topbar-right">
-            <div class="meta-inline" title="提交前请核对当前地址栏域名是否与独立托管方公布的一致">
+            <div class="meta-inline" title="提交前请核对控制台网址是否与托管方公布的一致">
               <span class="host-dot" aria-hidden="true"></span>
-              <span class="meta-label">域名</span>
+              <span class="meta-label">入口</span>
               <code id="host-origin" class="mono">—</code>
             </div>
             <div class="meta-inline" title="每日北京时间 00:00 冻结策略版本">
@@ -177,7 +177,7 @@
             </div>
             <div class="rule-brief-item">
               <dt><span class="rule-index num">04</span>CLI 提交</dt>
-              <dd>亦可在本机运行 <code class="mono">python -m arena.client &lt;origin&gt; submit strategy.py</code>。</dd>
+              <dd>亦可在本机运行 <code class="mono">python -m arena.client &lt;控制台网址&gt; submit strategy.py</code>。</dd>
             </div>
           </dl>
           <div class="beijing-now-row">
