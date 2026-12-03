@@ -105,11 +105,11 @@ function createDeltaNode(delta) {
 
 /**
  * Diverging zero-axis distribution bar:
- * Positive values extend right from zero; negative values extend left from zero.
+ * positive values extend right from zero, negative values extend left.
  */
 function createScoreBarSvg(score, minScore, maxScore, rank) {
-  const width = 132;
-  const height = 14;
+  const width = 168;
+  const height = 16;
   const svg = svgEl('svg', {
     class: 'score-bar-svg',
     viewBox: `0 0 ${width} ${height}`,
@@ -121,47 +121,39 @@ function createScoreBarSvg(score, minScore, maxScore, rank) {
   const span = posBound - negBound || 1;
   const zeroX = Math.round(((0 - negBound) / span) * width);
 
-  // Subtle baseline track
-  svg.append(svgEl('rect', {
-    class: 'score-bar-track',
-    x: 0,
-    y: 5,
-    width,
-    height: 4,
-    rx: 2,
-  }));
+  svg.append(svgEl('rect', { class: 'score-bar-track', x: 0, y: 4, width, height: 8, rx: 4 }));
 
   if (score > 0) {
-    const barW = Math.max(3, Math.round((score / span) * width));
+    const barW = Math.max(4, Math.round((score / span) * width));
     svg.append(svgEl('rect', {
       class: rank === 1 ? 'score-bar-fill-lead' : 'score-bar-fill-pos',
       x: zeroX,
       y: 4,
       width: Math.min(barW, width - zeroX),
-      height: 6,
-      rx: 2,
+      height: 8,
+      rx: 4,
     }));
   } else if (score < 0) {
-    const barW = Math.max(3, Math.round((Math.abs(score) / span) * width));
+    const barW = Math.max(4, Math.round((Math.abs(score) / span) * width));
     const startX = Math.max(0, zeroX - barW);
     svg.append(svgEl('rect', {
       class: 'score-bar-fill-neg',
       x: startX,
       y: 4,
-      width: Math.max(3, zeroX - startX),
-      height: 6,
-      rx: 2,
+      width: Math.max(4, zeroX - startX),
+      height: 8,
+      rx: 4,
     }));
   }
 
-  // Draw crisp vertical zero axis when dataset crosses zero
   if (negBound < 0 && posBound > 0) {
     svg.append(svgEl('rect', {
       class: 'score-bar-axis',
-      x: Math.max(0, Math.min(width - 1, zeroX)),
-      y: 1,
-      width: 1,
-      height: 12,
+      x: Math.max(0, Math.min(width - 2, zeroX - 1)),
+      y: 0,
+      width: 2,
+      height: 16,
+      rx: 1,
     }));
   }
 
@@ -183,75 +175,48 @@ export function renderSummaryStats(rows, manifest) {
   if (games) {
     const medAvg = medianScore / games;
     medianAvgEl.textContent = formatSignedFloat(medAvg);
-    medianAvgEl.className = `num ${scoreToneClass(medAvg)}`.trim();
+    medianAvgEl.className = `stat-value num ${scoreToneClass(medAvg)}`.trim();
     gamesEl.textContent = `${games.toLocaleString('zh-CN')} 场`;
     matchesEl.textContent = `${manifest.total_matches.toLocaleString('zh-CN')} 场`;
   } else {
     medianAvgEl.textContent = '—';
-    medianAvgEl.className = 'num';
+    medianAvgEl.className = 'stat-value num';
     gamesEl.textContent = '—';
     matchesEl.textContent = '—';
   }
 }
 
-export function renderPodium({ rows, gamesPerGroup, pinnedGroup, onTogglePin }) {
-  const section = document.getElementById('podium-section');
-  const grid = document.getElementById('podium-grid');
-
-  if (!rows || rows.length < 3) {
-    section.hidden = true;
-    grid.replaceChildren();
+export function renderLeader({ rows, gamesPerGroup }) {
+  const card = document.getElementById('leader-card');
+  if (!rows?.length) {
+    card.hidden = true;
     return;
   }
 
   const ordered = rows.slice().sort((a, b) => a.rank - b.rank || a.group - b.group);
-  const top3 = ordered.slice(0, 3);
-  const leader = top3[0];
-  const runnerUp = top3[1];
+  const leader = ordered[0];
+  const chaser = ordered.find((r) => r.score < leader.score);
+  const tiedAtTop = ordered.filter((r) => r.score === leader.score).length;
 
-  const frag = document.createDocumentFragment();
-  top3.forEach((row, idx) => {
-    const slotTier = Math.min(3, Math.max(1, row.rank));
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = `podium-card podium-tier-${slotTier}${idx === 0 ? ' is-leader' : ''}${pinnedGroup === row.group ? ' is-pinned' : ''}`;
-    card.addEventListener('click', () => onTogglePin(row.group));
+  document.getElementById('leader-group').textContent = tiedAtTop > 1
+    ? `第 ${leader.group} 组 等 ${tiedAtTop} 组`
+    : `第 ${leader.group} 组`;
 
-    const head = el('div', 'podium-head');
-    const rankLabel = el('span', `podium-rank num`, `NO. ${String(row.rank).padStart(2, '0')}`);
-    head.append(rankLabel, createDeltaNode(row.delta));
-    card.append(head);
+  const scoreEl = document.getElementById('leader-score');
+  scoreEl.textContent = formatSignedInt(leader.score);
+  scoreEl.classList.toggle('is-negative', leader.score < 0);
 
-    const groupRow = el('div', 'podium-group-row');
-    groupRow.append(el('span', 'podium-group', `第 ${row.group} 组`));
-    if (pinnedGroup === row.group) {
-      groupRow.append(el('span', 'pin-tag', '已关注'));
-    }
-    card.append(groupRow);
+  document.getElementById('leader-avg').textContent = gamesPerGroup
+    ? `场均 ${formatSignedFloat(leader.score / gamesPerGroup)}`
+    : '场均 —';
 
-    const scoreEl = el('div', `podium-score num ${scoreToneClass(row.score)}`.trim(), formatSignedInt(row.score));
-    card.append(scoreEl);
+  let gap;
+  if (tiedAtTop > 1) gap = '并列榜首';
+  else if (!chaser) gap = '唯一参赛组';
+  else gap = `领先第 ${chaser.rank} 名 ${(leader.score - chaser.score).toLocaleString('zh-CN')} 分`;
+  document.getElementById('leader-gap').textContent = gap;
 
-    const foot = el('div', 'podium-foot');
-    const avgText = gamesPerGroup ? `场均 ${formatSignedFloat(row.score / gamesPerGroup)}` : '场均 —';
-    foot.append(el('span', 'podium-avg num', avgText));
-
-    let gapText = '';
-    if (idx === 0) {
-      const lead = leader.score - runnerUp.score;
-      gapText = lead === 0 ? `与第 ${runnerUp.group} 组并列` : `领先 +${lead.toLocaleString('zh-CN')}`;
-    } else {
-      const diff = leader.score - row.score;
-      gapText = diff === 0 ? '并列榜首' : `距榜首 -${diff.toLocaleString('zh-CN')}`;
-    }
-    foot.append(el('span', 'podium-gap num', gapText));
-    card.append(foot);
-
-    frag.append(card);
-  });
-
-  grid.replaceChildren(frag);
-  section.hidden = false;
+  card.hidden = false;
 }
 
 export function renderStandingsTable({

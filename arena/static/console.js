@@ -128,6 +128,8 @@ async function api(path, { method = 'GET', data, contentType = 'application/json
 
 /* ---------- View Transitions ---------- */
 function showAuthView(errorMsg = '') {
+  $('auth-hero').hidden = false;
+  $('ws-hero').hidden = true;
   $('auth-view').hidden = false;
   $('workspace-view').hidden = true;
   $('signout-btn').hidden = true;
@@ -141,6 +143,8 @@ function showAuthView(errorMsg = '') {
 }
 
 function showWorkspaceView() {
+  $('auth-hero').hidden = true;
+  $('ws-hero').hidden = false;
   $('auth-view').hidden = true;
   $('workspace-view').hidden = false;
   $('signout-btn').hidden = false;

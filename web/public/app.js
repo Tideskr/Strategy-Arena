@@ -2,8 +2,8 @@ import { getScheduleTiming } from './js/time.js';
 import { buildCliVerifyCommand, verifyProofInBrowser } from './js/verify.js';
 import {
   STATUS_META,
+  renderLeader,
   renderManifest,
-  renderPodium,
   renderStandingsTable,
   renderSummaryStats,
 } from './js/render.js';
@@ -142,18 +142,7 @@ function rerenderBoardViews() {
   updateSortIndicators();
 
   const gamesPerGroup = state.snapshot.manifest?.games_per_group || null;
-  const isSearching = Boolean(state.searchQuery.trim());
-
-  if (isSearching) {
-    $('podium-section').hidden = true;
-  } else {
-    renderPodium({
-      rows: state.snapshot.rows,
-      gamesPerGroup,
-      pinnedGroup: state.pinnedGroup,
-      onTogglePin: togglePinGroup,
-    });
-  }
+  renderLeader({ rows: state.snapshot.rows, gamesPerGroup });
 
   renderStandingsTable({
     rows: state.snapshot.rows,
@@ -200,7 +189,7 @@ function renderSnapshot(snapshot) {
   $('audit-grid').hidden = !hasRows;
 
   if (!hasRows) {
-    $('podium-section').hidden = true;
+    $('leader-card').hidden = true;
     $('table-wrap').hidden = true;
     $('table-footnote').hidden = true;
     $('empty-filter-msg').hidden = true;
@@ -241,7 +230,7 @@ function renderFetchError(message) {
   $('status-badge').className = 'status-badge status-error';
   $('status-text').textContent = '暂不可用';
   $('status-sub').textContent = '数据同步失败';
-  $('podium-section').hidden = true;
+  $('leader-card').hidden = true;
   $('summary-inline').hidden = true;
   $('table-toolbar').hidden = true;
   $('table-wrap').hidden = true;
