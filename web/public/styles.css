@@ -511,10 +511,12 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
 
 .standings { table-layout: fixed; }
 .standings .col-rank { width: 76px; }
-.standings .col-score { width: 128px; }
-.standings .col-avg { width: 100px; }
-.standings .col-bar { width: 26%; }
-.standings .col-delta { width: 96px; }
+.standings .col-score { width: 120px; }
+.standings .col-avg { width: 96px; }
+.standings .col-ref { width: 156px; }
+.standings .col-bar { width: 22%; padding-left: 24px; }
+.standings .cell-bar { padding-left: 24px; }
+.standings .col-delta { width: 92px; }
 .standings td { padding-top: 10px; padding-bottom: 10px; }
 .standings tbody tr { cursor: pointer; }
 .standings tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -632,8 +634,7 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
 /* ---------- Responsive ---------- */
 @media (max-width: 1000px) {
   .intro { grid-template-columns: 1fr; align-items: start; gap: 18px; }
-  .standings .col-bar { display: none; }
-  .standings td:nth-child(5) { display: none; }
+  .standings .col-bar, .standings .cell-bar { display: none; }
   .ref-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
@@ -658,7 +659,8 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
   .standings .col-score { width: 92px; }
   .standings .col-delta { width: 66px; }
   .sort-btn:not(.is-active) .sort-ind { display: none; }
-  .standings .col-avg, .standings td:nth-child(4) { display: none; }
+  .standings .col-avg, .standings .cell-avg,
+  .standings .col-ref, .standings .cell-ref { display: none; }
   .standings th, .standings td { padding-left: 8px; padding-right: 8px; }
   .team-line { display: grid; gap: 0; }
   .team-sub { display: block; }

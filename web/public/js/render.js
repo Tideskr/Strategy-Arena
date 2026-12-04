@@ -232,7 +232,7 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
     const refOppText = refOppAvg === null ? null : formatSignedFloat(refOppAvg);
     const refCell = showRef
       ? h('td', {
-        className: 'r avg',
+        className: 'r avg cell-ref',
         title: typeof row.ref_score === 'number'
           ? (typeof row.ref_opp_score === 'number'
             ? `本组 ${formatSignedInt(row.ref_score)} / 强基准 ${formatSignedInt(row.ref_opp_score)}（共 ${refGames} 场表演赛，不计入总榜）`
@@ -263,9 +263,9 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
         ),
       ),
       h('td', { className: `r score${row.score < 0 ? ' tone-neg' : ''}`, text: formatSignedInt(row.score) }),
-      h('td', { className: `r avg${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: avgText }),
+      h('td', { className: `r avg cell-avg${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: avgText }),
       refCell,
-      h('td', null, barNode(row.score, min, max, row.rank === 1)),
+      h('td', { className: 'cell-bar' }, barNode(row.score, min, max, row.rank === 1)),
       h('td', { className: 'r' }, deltaNode(row.delta)),
     );
   });
