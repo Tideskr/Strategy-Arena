@@ -61,12 +61,13 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
 
     if ref_id is not None:
         ref_scores = dict.fromkeys(students, 0) if not start or 'ref_scores' not in start else {int(k):v for k,v in start['ref_scores'].items()}
+        ref_opp_scores = dict.fromkeys(students, 0) if not start or 'ref_opp_scores' not in start else {int(k):v for k,v in start['ref_opp_scores'].items()}
         ref_errors = {k:{} for k in (*students, ref_id)} if not start or 'ref_errors' not in start else {int(k):v for k,v in start['ref_errors'].items()}
         ref_hist = deque(maxlen=20)
         if start and 'ref_history' in start:
             ref_hist.extend((tuple(a), tuple(b)) for a, b in start['ref_history'])
     else:
-        ref_scores = ref_errors = ref_hist = None
+        ref_scores = ref_opp_scores = ref_errors = ref_hist = None
 
     def save(rnd, match, round_history=None):
         frame = dict(next_round=rnd, next_match=match, scores=dict(scores),
@@ -76,6 +77,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             frame['round_history'] = round_history
         if ref_id is not None:
             frame['ref_scores'] = dict(ref_scores)
+            frame['ref_opp_scores'] = dict(ref_opp_scores)
             frame['ref_errors'] = {k:dict(v) for k,v in ref_errors.items()}
             frame['ref_history'] = [(''.join(a), ''.join(b)) for a, b in ref_hist]
         checkpoint(frame)
@@ -160,7 +162,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             for p in students:
                 moves = {p: (), ref_id: ()}
                 match_errors = {p: dict(ref_errors[p]), ref_id: dict(ref_errors[ref_id])}
-                score_p = 0
+                score_p = score_ref = 0
                 views = {}
                 if mode == 'match':
                     views[p] = visible(ref_hist, derive(seed, 'ref_mask', rnd, p, ref_id))
@@ -183,9 +185,11 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                     x, y = next_moves[p], next_moves[ref_id]
                     moves[p] += (x,)
                     moves[ref_id] += (y,)
-                    pa = r if x == y == 'c' else pun if x == y else t if x == 'b' else s
+                    pa, pb = (r, r) if x == y == 'c' else (pun, pun) if x == y else (t, s) if x == 'b' else (s, t)
                     score_p += pa
+                    score_ref += pb
                 ref_scores[p] += score_p
+                ref_opp_scores[p] += score_ref
                 ref_errors.update(match_errors)
                 ref_hist.append((moves[ref_id], moves[p]))
         if checkpoint:
@@ -193,6 +197,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
     out = dict(scores=scores, errors=errors, calls=calls, matches=count)
     if ref_id is not None:
         out['ref_scores'] = ref_scores
+        out['ref_opp_scores'] = ref_opp_scores
     return out
 
 DEFAULT = dict(rounds=8, mask=.2, sampling='match', history='immediate', schedule='shuffle', seed_count=5,

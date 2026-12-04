@@ -85,6 +85,7 @@ class Engine(unittest.TestCase):
         for key in ('scores','errors','calls','matches'):
             self.assertEqual(with_ref[key],without_ref[key])
         self.assertEqual(set(with_ref['ref_scores']),{1,2})
+        self.assertEqual(set(with_ref['ref_opp_scores']),{1,2})
         resumed=run([1,2,10000,20000],fn,99,cfg,saved[0],ref_id=20000)
         self.assertEqual(with_ref,resumed)
     def test_bayes_lite_example_passes_policy(self):

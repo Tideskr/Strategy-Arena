@@ -91,10 +91,13 @@ export function renderSummaryStats(rows, manifest) {
   const median = document.getElementById('stat-median-avg');
   const games = document.getElementById('stat-games');
   const matches = document.getElementById('stat-matches');
+  const refWrap = document.getElementById('stat-ref-wrap');
+  const refAvgEl = document.getElementById('stat-ref-avg');
   const perGroup = manifest?.games_per_group || null;
   if (!rows?.length || !perGroup) {
     median.textContent = games.textContent = matches.textContent = '—';
     median.className = 'num';
+    if (refWrap) refWrap.hidden = true;
     return;
   }
   const scores = rows.map((r) => r.score).sort((a, b) => a - b);
@@ -105,6 +108,20 @@ export function renderSummaryStats(rows, manifest) {
   median.className = avg < 0 ? 'num tone-neg' : 'num';
   games.textContent = `${zh(perGroup)} 场`;
   matches.textContent = `${zh(manifest.total_matches)} 场`;
+
+  const ref = manifest?.reference;
+  if (refWrap && refAvgEl) {
+    if (ref && typeof ref.total_score === 'number' && ref.games_per_group > 0) {
+      const refTotalGames = rows.length * ref.games_per_group;
+      const overallRefAvg = ref.total_score / refTotalGames;
+      refAvgEl.textContent = formatSignedFloat(overallRefAvg);
+      refAvgEl.className = overallRefAvg < 0 ? 'num tone-neg' : 'num';
+      refAvgEl.title = `强基准 ${ref.name} 对全部 ${rows.length} 组共 ${zh(refTotalGames)} 场表演赛总分 ${formatSignedInt(ref.total_score)}（不参与排名）`;
+      refWrap.hidden = false;
+    } else {
+      refWrap.hidden = true;
+    }
+  }
 }
 
 export function renderPodium({ rows, gamesPerGroup }) {
@@ -210,7 +227,23 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
     const avg = gamesPerGroup ? row.score / gamesPerGroup : null;
     const avgText = avg === null ? '—' : formatSignedFloat(avg);
     const refAvg = showRef && typeof row.ref_score === 'number' ? row.ref_score / refGames : null;
+    const refOppAvg = showRef && typeof row.ref_opp_score === 'number' ? row.ref_opp_score / refGames : null;
     const refText = refAvg === null ? '—' : formatSignedFloat(refAvg);
+    const refOppText = refOppAvg === null ? null : formatSignedFloat(refOppAvg);
+    const refCell = showRef
+      ? h('td', {
+        className: 'r avg',
+        title: typeof row.ref_score === 'number'
+          ? (typeof row.ref_opp_score === 'number'
+            ? `本组 ${formatSignedInt(row.ref_score)} / 强基准 ${formatSignedInt(row.ref_opp_score)}（共 ${refGames} 场表演赛，不计入总榜）`
+            : `表演赛总分 ${formatSignedInt(row.ref_score)}（共 ${refGames} 场，不计入总榜）`)
+          : '',
+      },
+        h('span', { className: refAvg !== null && refAvg < 0 ? 'tone-neg' : null, text: refText }),
+        refOppText !== null ? h('span', { className: 'muted', text: ' / ' }) : null,
+        refOppText !== null ? h('span', { className: refOppAvg < 0 ? 'tone-neg' : 'muted', text: refOppText }) : null,
+      )
+      : null;
     const toggle = () => onTogglePin(row.group);
     return h('tr', {
       className: pinned ? 'is-pinned' : null,
@@ -226,16 +259,12 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
             row.name ? h('span', { className: 'team-no', text: `第 ${row.group} 组` }) : null,
             pinned ? h('span', { className: 'pin', text: '已关注' }) : null,
           ),
-          h('span', { className: `team-sub${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: showRef ? `场均 ${avgText} · 强基准 ${refText}` : `场均 ${avgText}` }),
+          h('span', { className: `team-sub${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: showRef ? `场均 ${avgText} · 强基准 ${refText}${refOppText !== null ? `/${refOppText}` : ''}` : `场均 ${avgText}` }),
         ),
       ),
       h('td', { className: `r score${row.score < 0 ? ' tone-neg' : ''}`, text: formatSignedInt(row.score) }),
       h('td', { className: `r avg${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: avgText }),
-      showRef ? h('td', {
-        className: `r avg${refAvg !== null && refAvg < 0 ? ' tone-neg' : ''}`,
-        text: refText,
-        title: typeof row.ref_score === 'number' ? `表演赛总分 ${formatSignedInt(row.ref_score)}（共 ${refGames} 场，不计入总榜）` : '',
-      }) : null,
+      refCell,
       h('td', null, barNode(row.score, min, max, row.rank === 1)),
       h('td', { className: 'r' }, deltaNode(row.delta)),
     );

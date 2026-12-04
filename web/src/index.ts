@@ -1,7 +1,7 @@
 type Env = { DB:D1Database; ASSETS:Fetcher; ARENA_PUBLISH_TOKEN?:string; ARENA_SIGNING_PUBLIC_KEYS?:string };
-type Row = {group:number;score:number;rank:number;name?:string;ref_score?:number};
+type Row = {group:number;score:number;rank:number;name?:string;ref_score?:number;ref_opp_score?:number};
 type Proof = {algorithm:'Ed25519';key_id:string;payload:string;signature:string};
-type Reference = {name:string;sha256:string;games_per_group:number};
+type Reference = {name:string;sha256:string;games_per_group:number;total_score?:number};
 type Manifest = {rules_version:string;evaluator_sha256:string;sandbox_sha256:string|null;execution_mode:'demo'|'runsc';
   baselines:Record<string,number>;games_per_group:number;total_matches:number;
   schedule:'sorted'|'shuffle';history:'round'|'immediate';sampling:'match'|'call';
@@ -47,17 +47,23 @@ export function parse(value:unknown, at:number):Snapshot|null {
   let prior=Infinity, rankIndex=0, previousGroup=0;
   pub.rows=[];
   let hasRef:boolean|null=null;
+  let hasRefOpp:boolean|null=null;
   for (const [i,row] of rows.entries()) {
     if (!record(row)) return null;
-    const {group,rank,score,name,ref_score}=row;
+    const {group,rank,score,name,ref_score,ref_opp_score}=row;
     const named=Object.hasOwn(row,'name');
     const hasRowRef=Object.hasOwn(row,'ref_score');
+    const hasRowRefOpp=Object.hasOwn(row,'ref_opp_score');
+    if (hasRowRefOpp&&!hasRowRef) return null;
     if (hasRef===null) hasRef=hasRowRef;
     else if (hasRef!==hasRowRef) return null;
-    if (Object.keys(row).length!==3+(named?1:0)+(hasRowRef?1:0)) return null;
+    if (hasRefOpp===null) hasRefOpp=hasRowRefOpp;
+    else if (hasRefOpp!==hasRowRefOpp) return null;
+    if (Object.keys(row).length!==3+(named?1:0)+(hasRowRef?1:0)+(hasRowRefOpp?1:0)) return null;
     if (named&&(typeof name!=='string'||name.length>12||name.trim()!==name||
         /[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff ·_-]/u.test(name)||!/[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]/u.test(name))) return null;
     if (hasRowRef&&!int(ref_score,-100_000_000,100_000_000)) return null;
+    if (hasRowRefOpp&&!int(ref_opp_score,-100_000_000,100_000_000)) return null;
     if (!int(group,1,9999)||seen.has(group)||!int(score,-100_000_000,100_000_000)||!int(rank,1,47)||
         score>prior||(score===prior&&group<=previousGroup)) return null;
     if(score!==prior) rankIndex=i+1;
@@ -66,6 +72,7 @@ export function parse(value:unknown, at:number):Snapshot|null {
     const entry:Row={group,rank,score};
     if (typeof name==='string') entry.name=name;
     if (typeof ref_score==='number') entry.ref_score=ref_score;
+    if (typeof ref_opp_score==='number') entry.ref_opp_score=ref_opp_score;
     pub.rows.push(entry);
   }
   pub.seeds=seeds;
@@ -110,10 +117,19 @@ function parseManifest(value:unknown,s:Snapshot):Manifest|null {
   if(hasRef!==rowsHaveRef) return null;
   let refOut:Reference|undefined;
   if(hasRef){
-    if(!record(reference)||Object.keys(reference).length!==3||
+    if(!record(reference)) return null;
+    const hasTotal=Object.hasOwn(reference,'total_score');
+    const rowsHaveRefOpp=Boolean(s.rows?.length&&Object.hasOwn(s.rows[0],'ref_opp_score'));
+    if(hasTotal!==rowsHaveRefOpp) return null;
+    if(Object.keys(reference).length!==(hasTotal?4:3)||
       typeof reference.name!=='string'||!refNameRe.test(reference.name)||
       !sha(reference.sha256)||reference.games_per_group!==s.rounds*s.seed_count) return null;
     refOut={name:reference.name,sha256:reference.sha256,games_per_group:reference.games_per_group};
+    if(hasTotal){
+      const expectedTotal=s.rows!.reduce((acc,r)=>acc+(r.ref_opp_score??0),0);
+      if(!int(reference.total_score,-100_000_000,100_000_000)||reference.total_score!==expectedTotal) return null;
+      refOut.total_score=reference.total_score;
+    }
   }
   const out:Manifest={rules_version,evaluator_sha256,sandbox_sha256,execution_mode,baselines:baselineConfig,
     games_per_group,total_matches,schedule,history,sampling,mask_probability,timeout_ms,error_limit};

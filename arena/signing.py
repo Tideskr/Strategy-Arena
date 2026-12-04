@@ -73,7 +73,7 @@ def build_publication(publication, manifest):
     payload={k:publication[k] for k in ('day','status','groups','rounds','seed_count','aggregation','seeds')}
     ref=manifest.get('reference')
     payload['rows']=[
-        {k:r[k] for k in ('group','score','rank') + (('ref_score',) if 'ref_score' in r else ())}
+        {k:r[k] for k in ('group','score','rank') + tuple(f for f in ('ref_score','ref_opp_score') if f in r)}
         for r in publication['rows']
     ]
     names=manifest.get('team_names',{})
@@ -100,11 +100,14 @@ def build_publication(publication, manifest):
         'error_limit':manifest['error_limit'],
     }
     if ref:
-        payload['manifest']['reference']={
+        ref_meta={
             'name':ref['name'],
             'sha256':ref['sha256'],
             'games_per_group':rounds*len(seeds),
         }
+        if payload['rows'] and 'ref_opp_score' in payload['rows'][0]:
+            ref_meta['total_score']=sum(r['ref_opp_score'] for r in payload['rows'])
+        payload['manifest']['reference']=ref_meta
     return payload
 
 def sign(payload, key_file):

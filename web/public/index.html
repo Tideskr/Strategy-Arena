@@ -102,6 +102,7 @@
       <div id="board-toolbar" class="board-toolbar" hidden>
         <dl class="board-stats">
           <div><dt>中位场均</dt><dd id="stat-median-avg" class="num">—</dd></div>
+          <div id="stat-ref-wrap" hidden><dt>强基准全场均</dt><dd id="stat-ref-avg" class="num">—</dd></div>
           <div><dt>单组计分场数</dt><dd id="stat-games" class="num">—</dd></div>
           <div><dt>全联赛对局</dt><dd id="stat-matches" class="num">—</dd></div>
         </dl>
@@ -128,7 +129,7 @@
               <th scope="col" class="col-group"><button class="sort-btn" type="button" data-sort="group">小组<span class="sort-ind" aria-hidden="true"></span></button></th>
               <th scope="col" class="r col-score"><button class="sort-btn" type="button" data-sort="score">总得分<span class="sort-ind" aria-hidden="true"></span></button></th>
               <th scope="col" class="r col-avg"><button class="sort-btn" type="button" data-sort="avg">场均<span class="sort-ind" aria-hidden="true"></span></button></th>
-              <th id="col-ref" scope="col" class="r col-ref" hidden><button class="sort-btn" type="button" data-sort="ref">对强基准场均<span class="sort-ind" aria-hidden="true"></span></button></th>
+              <th id="col-ref" scope="col" class="r col-ref" hidden><button class="sort-btn" type="button" data-sort="ref">对强基准（组/强）<span class="sort-ind" aria-hidden="true"></span></button></th>
               <th scope="col" class="col-bar"><span class="th-plain">得分分布</span></th>
               <th scope="col" class="r col-delta"><button class="sort-btn" type="button" data-sort="delta">较上期<span class="sort-ind" aria-hidden="true"></span></button></th>
             </tr>

@@ -117,8 +117,10 @@ def evaluate(store,m,demo,parallel,deadline=None):
     rows=rank(scores)
     if m.get('reference'):
         ref_scores={i:sum(r['ref_scores'].get(str(i),r['ref_scores'].get(i)) for r in results) for i in students}
+        ref_opp_scores={i:sum(r['ref_opp_scores'].get(str(i),r['ref_opp_scores'].get(i)) for r in results) for i in students}
         for row in rows:
             row['ref_score']=ref_scores[row['group']]
+            row['ref_opp_score']=ref_opp_scores[row['group']]
     result=dict(rows=rows,errors=errors,calls=sum(r['calls'] for r in results),
                 matches=sum(r['matches'] for r in results))
     with store.tx(True) as db:
