@@ -99,6 +99,10 @@ function shortHash(hex) {
   return `${hex.slice(0, 10)}…${hex.slice(-6)}`;
 }
 
+function vLabel(seq, id) {
+  return `v${seq ?? id}`;
+}
+
 /* ---------- Theme (memory only, by design) ---------- */
 function initTheme() {
   $('theme-toggle').addEventListener('click', () => {
@@ -273,13 +277,15 @@ function renderProfile(profile) {
 function renderPipeline(profile) {
   const frozen = profile.frozen;
   const current = profile.versions.find((v) => v.id === profile.current) || null;
+  const frozenTag = frozen ? vLabel(frozen.seq, frozen.version) : null;
+  const currentTag = profile.current !== null ? vLabel(profile.current_seq ?? current?.seq, profile.current) : null;
 
-  $('kpi-frozen').textContent = frozen ? `v${frozen.version}` : '—';
+  $('kpi-frozen').textContent = frozenTag || '—';
   $('kpi-frozen').classList.toggle('muted', !frozen);
   $('kpi-frozen-hash').textContent = frozen ? shortHash(frozen.sha256) : '今日 00:00 未纳入参赛名单';
   $('kpi-frozen-hash').title = frozen?.sha256 || '';
 
-  $('kpi-current').textContent = profile.current !== null ? `v${profile.current}` : '—';
+  $('kpi-current').textContent = currentTag || '—';
   $('kpi-current').classList.toggle('muted', profile.current === null);
   $('kpi-current-hash').textContent = current ? shortHash(current.sha256) : '尚未提交通过验证的策略';
   $('kpi-current-hash').title = current?.sha256 || '';
@@ -299,14 +305,14 @@ function renderPipeline(profile) {
     detail = '提交一份通过验证的策略，才能参加下次评测。';
   } else if (!frozen) {
     label = '将首次参赛';
-    detail = `v${profile.current} 会在下次 00:00 冻结并参加评测。`;
+    detail = `${currentTag} 会在下次 00:00 冻结并参加评测。`;
   } else if (frozen.version === profile.current) {
     tone = 'badge-ok';
     label = '版本一致';
     detail = '下次冻结继续使用今日参赛的版本。';
   } else {
     label = '已排期更新';
-    detail = `下次 00:00 将从 v${frozen.version} 切换到 v${profile.current}。`;
+    detail = `下次 00:00 将从 ${frozenTag} 切换到 ${currentTag}。`;
   }
   badge.className = `badge badge-dot ${tone}`;
   badge.textContent = label;
@@ -340,6 +346,7 @@ function renderVersions(profile) {
   const rows = versions.map((v) => {
     const isCurrent = v.id === profile.current;
     const isFrozen = Boolean(frozen && v.id === frozen.version);
+    const tag = vLabel(v.seq, v.id);
     const badges = [];
     if (isCurrent) badges.push(h('span', { className: 'badge badge-accent', text: '下次冻结' }));
     if (isFrozen) badges.push(h('span', { className: 'badge badge-ok', text: '今日参赛' }));
@@ -351,17 +358,17 @@ function renderVersions(profile) {
         className: 'btn btn-secondary btn-xs',
         type: 'button',
         text: '设为下次版本',
-        onclick: (event) => handleRestoreVersion(v.id, event.currentTarget),
+        onclick: (event) => handleRestoreVersion(v.id, tag, event.currentTarget),
       });
 
     return h('tr', { className: isCurrent ? 'is-current' : null },
-      h('td', { className: 'version-id', text: `v${v.id}` }),
+      h('td', { className: 'version-id', text: tag }),
       h('td', null, h('div', { className: 'badge-group' }, ...badges)),
       h('td', null, h('div', { className: 'hash-cell' },
         h('code', { className: 'hash', text: shortHash(v.sha256), title: v.sha256 }),
         h('button', {
-          className: 'btn btn-ghost btn-xs', type: 'button', text: '复制', 'aria-label': `复制 v${v.id} 的 SHA-256`,
-          onclick: () => copyText(v.sha256, `已复制 v${v.id} 的 SHA-256`),
+          className: 'btn btn-ghost btn-xs', type: 'button', text: '复制', 'aria-label': `复制 ${tag} 的 SHA-256`,
+          onclick: () => copyText(v.sha256, `已复制 ${tag} 的 SHA-256`),
         }),
       )),
       h('td', { className: 'r time-cell', text: stampFormatter.format(v.created / 1000), title: fullFormatter.format(v.created / 1000) }),
@@ -481,9 +488,9 @@ async function inspectSelectedFile(file) {
 }
 
 /* ---------- Actions ---------- */
-async function handleRestoreVersion(versionId, button) {
+async function handleRestoreVersion(versionId, versionTag, button) {
   const ok = await confirmDialog({
-    title: `将 v${versionId} 设为下次冻结版本？`,
+    title: `将 ${versionTag} 设为下次冻结版本？`,
     desc: '今日已冻结的参赛版本不受影响；更改会在下次北京时间 00:00 冻结时生效，之前可随时改回。',
     ok: '设为下次版本',
   });
@@ -493,7 +500,7 @@ async function handleRestoreVersion(versionId, button) {
     await guarded(async () => {
       await api('restore', { method: 'POST', data: { version: versionId } });
       await refreshProfile({ silent: true });
-      toast(`v${versionId} 已设为下次冻结版本`, 'success');
+      toast(`${versionTag} 已设为下次冻结版本`, 'success');
     });
   } catch (err) {
     toast(err.message, 'error');
@@ -543,18 +550,19 @@ async function handleSubmitStrategy() {
     if (session.selectedSha256 && result.sha256 !== session.selectedSha256) {
       throw new ApiError('服务端回执的 SHA-256 与本地文件不一致，请立即检查网络环境', 0);
     }
+    const tag = vLabel(result.seq, result.id);
     feedback.className = 'callout callout-ok';
     feedback.replaceChildren(
       strokeIcon(ICON_CHECK),
       h('span', null,
-        h('strong', { text: `验证通过，已入库为 v${result.id}。` }),
+        h('strong', { text: `验证通过，已入库为 ${tag}。` }),
         ` 摘要与本地一致（${shortHash(result.sha256)}），将在下次北京时间 00:00 冻结。`,
       ),
     );
     feedback.hidden = false;
     clearSelectedFile();
     await guarded(() => refreshProfile({ silent: true }));
-    toast(`v${result.id} 验证通过`, 'success');
+    toast(`${tag} 验证通过`, 'success');
   } catch (err) {
     feedback.className = 'callout callout-bad';
     feedback.replaceChildren(

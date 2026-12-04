@@ -145,7 +145,8 @@ class Store:
             r=db.execute('INSERT INTO versions(team,hash,code,created) VALUES(?,?,?,?)',(team,h,code,ts))
             db.execute('INSERT INTO selected(team,version,at) VALUES(?,?,?)',(team,r.lastrowid,ts))
             db.execute("INSERT INTO events(team,at,status) VALUES(?,?,'validated')",(team,ts))
-            return dict(id=r.lastrowid,sha256=h)
+            seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,r.lastrowid)).fetchone()[0]
+            return dict(id=r.lastrowid,seq=seq,sha256=h)
     def reject(self,team):
         with self.tx(True) as db:
             self.assert_live(db,team)
@@ -170,13 +171,24 @@ class Store:
             name=db.execute('SELECT name FROM team_names WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             current=db.execute('SELECT version FROM selected WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
-            versions=[dict(x) for x in db.execute('SELECT id,hash AS sha256,created FROM versions WHERE team=? AND code IS NOT NULL ORDER BY id DESC LIMIT 100',(team,))]
+            versions=[dict(x) for x in db.execute("""
+                SELECT id, seq, sha256, created FROM (
+                    SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS seq, hash AS sha256, created, code
+                      FROM versions WHERE team=?
+                ) WHERE code IS NOT NULL ORDER BY id DESC LIMIT 100
+            """,(team,))]
             events=[dict(x) for x in db.execute('SELECT at,status FROM events WHERE team=? ORDER BY id DESC LIMIT 20',(team,))]
             r=db.execute('SELECT manifest,result FROM runs WHERE day=?',(day_at(now()),)).fetchone()
             group=str(team)
             frozen=json.loads(r['manifest'])['players'].get(group) if r else None
+            if frozen and 'version' in frozen:
+                fseq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,frozen['version'])).fetchone()[0]
+                frozen=dict(frozen,seq=fseq)
+            current_id=current[0] if current else None
+            current_seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,current_id)).fetchone()[0] if current_id is not None else None
             report=json.loads(r['result'])['errors'].get(group,{}) if r and r['result'] and now()>=cutoff(day_at(now()),8) else {}
-            return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),current=current[0] if current else None,
+            return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),
+                        current=current_id,current_seq=current_seq,
                         versions=versions,events=events,frozen=frozen,errors=report)
     def freeze(self,day,config,revision,at=None):
         from .sandbox import EXAMPLES
@@ -241,7 +253,10 @@ class Store:
                 SELECT t.id AS team, t.token IS NOT NULL AS activated, t.invite IS NOT NULL AS pending_invite,
                        (SELECT name FROM team_names WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS name,
                        COALESCE((SELECT active FROM membership WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1),0) AS active,
-                       (SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS version
+                       (SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS version,
+                       (SELECT COUNT(*) FROM versions v WHERE v.team=t.id AND v.id<=(
+                           SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1
+                       )) AS version_seq
                   FROM teams t WHERE t.token IS NOT NULL OR t.invite IS NOT NULL ORDER BY t.id
             """)]
             runs=[]

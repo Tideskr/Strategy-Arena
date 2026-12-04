@@ -277,7 +277,7 @@ function renderTeams() {
         : h('span', { className: 'badge badge-dot', text: '待激活' });
     const version = t.version === null
       ? h('span', { className: t.activated ? 'tone-warn' : 'muted', text: t.activated ? '无' : '—' })
-      : h('span', { className: 'num', text: `v${t.version}` });
+      : h('span', { className: 'num', text: `v${t.version_seq ?? t.version}`, title: `全局版本 #${t.version}` });
     const reissue = h('button', {
       className: 'btn btn-secondary btn-xs',
       type: 'button',
