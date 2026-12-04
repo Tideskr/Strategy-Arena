@@ -60,6 +60,7 @@ const BASELINE_NAMES = {
   tft: '以牙还牙 TFT',
   grim: '冷酷触发 Grim',
   random: '随机 Random',
+  bayes_lite: '轻量贝叶斯 BayesLite',
 };
 
 const zh = (n) => n.toLocaleString('zh-CN');
@@ -162,12 +163,15 @@ function barNode(score, min, max, isLead) {
   );
 }
 
-export function renderStandings({ rows, gamesPerGroup, sortKey, sortDir, searchQuery, pinnedGroup, onTogglePin }) {
+export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDir, searchQuery, pinnedGroup, onTogglePin }) {
   const tbody = document.getElementById('standings-body');
   const wrap = document.getElementById('table-wrap');
   const foot = document.getElementById('table-footnote');
   const emptyMsg = document.getElementById('empty-filter-msg');
   const count = document.getElementById('filter-count');
+  const refHeader = document.getElementById('col-ref');
+  const showRef = Boolean(refGames && rows.some((r) => typeof r.ref_score === 'number'));
+  if (refHeader) refHeader.hidden = !showRef;
 
   const query = searchQuery.trim().toLowerCase();
   const filtered = query
@@ -180,6 +184,7 @@ export function renderStandings({ rows, gamesPerGroup, sortKey, sortDir, searchQ
     if (sortKey === 'rank') cmp = a.rank - b.rank || a.group - b.group;
     else if (sortKey === 'group') cmp = a.group - b.group;
     else if (sortKey === 'score' || sortKey === 'avg') cmp = a.score - b.score || a.group - b.group;
+    else if (sortKey === 'ref') cmp = (a.ref_score ?? -1e12) - (b.ref_score ?? -1e12) || a.rank - b.rank;
     else if (sortKey === 'delta') cmp = (a.delta ?? -99999) - (b.delta ?? -99999) || a.rank - b.rank;
     return cmp * dir;
   });
@@ -204,6 +209,8 @@ export function renderStandings({ rows, gamesPerGroup, sortKey, sortDir, searchQ
     const pinned = pinnedGroup === row.group;
     const avg = gamesPerGroup ? row.score / gamesPerGroup : null;
     const avgText = avg === null ? '—' : formatSignedFloat(avg);
+    const refAvg = showRef && typeof row.ref_score === 'number' ? row.ref_score / refGames : null;
+    const refText = refAvg === null ? '—' : formatSignedFloat(refAvg);
     const toggle = () => onTogglePin(row.group);
     return h('tr', {
       className: pinned ? 'is-pinned' : null,
@@ -219,11 +226,16 @@ export function renderStandings({ rows, gamesPerGroup, sortKey, sortDir, searchQ
             row.name ? h('span', { className: 'team-no', text: `第 ${row.group} 组` }) : null,
             pinned ? h('span', { className: 'pin', text: '已关注' }) : null,
           ),
-          h('span', { className: `team-sub${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: `场均 ${avgText}` }),
+          h('span', { className: `team-sub${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: showRef ? `场均 ${avgText} · 强基准 ${refText}` : `场均 ${avgText}` }),
         ),
       ),
       h('td', { className: `r score${row.score < 0 ? ' tone-neg' : ''}`, text: formatSignedInt(row.score) }),
       h('td', { className: `r avg${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: avgText }),
+      showRef ? h('td', {
+        className: `r avg${refAvg !== null && refAvg < 0 ? ' tone-neg' : ''}`,
+        text: refText,
+        title: typeof row.ref_score === 'number' ? `表演赛总分 ${formatSignedInt(row.ref_score)}（共 ${refGames} 场，不计入总榜）` : '',
+      }) : null,
       h('td', null, barNode(row.score, min, max, row.rank === 1)),
       h('td', { className: 'r' }, deltaNode(row.delta)),
     );
@@ -258,10 +270,12 @@ export function renderManifest(snapshot, onCopy) {
       ['历史遮蔽', `${(Number(m.mask_probability) * 100).toFixed(1).replace(/\.0$/, '')}% · ${m.sampling === 'match' ? '场内固定' : '逐次重采'}`],
       ['超时与容错', `单步 ${m.timeout_ms} ms · ${m.error_limit} 次后默认合作`],
       ['基准策略', baselines.length ? baselines.join('、') : '无'],
+      ...(m.reference ? [['强基准（不计分）', `${m.reference.name} · ${zh(m.reference.games_per_group)} 场表演赛`]] : []),
     );
     const digests = [
       ['评测器', m.evaluator_sha256],
       ['沙箱镜像', m.sandbox_sha256],
+      ...(m.reference ? [['强基准源码', m.reference.sha256]] : []),
     ];
     digestsList.replaceChildren(...digests.map(([label, value]) => {
       const valid = typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);

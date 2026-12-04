@@ -71,15 +71,20 @@ def build_publication(publication, manifest):
     if not HEX64.fullmatch(sandbox_digest):
         sandbox_digest=None
     payload={k:publication[k] for k in ('day','status','groups','rounds','seed_count','aggregation','seeds')}
-    payload['rows']=[{k:r[k] for k in ('group','score','rank')} for r in publication['rows']]
+    ref=manifest.get('reference')
+    payload['rows']=[
+        {k:r[k] for k in ('group','score','rank') + (('ref_score',) if 'ref_score' in r else ())}
+        for r in publication['rows']
+    ]
     names=manifest.get('team_names',{})
     for row in payload['rows']:
         name=names.get(str(row['group']))
         if name is not None:
             row['name']=name
     payload['protocol']=PROTOCOL
+    rules_version='arena-rules-3' if ref else rev.get('rules_version','arena-rules-1')
     payload['manifest']={
-        'rules_version': rev.get('rules_version','arena-rules-1'),
+        'rules_version': rules_version,
         'evaluator_sha256':rev['code'],
         'sandbox_sha256':sandbox_digest,
         'execution_mode':rev['mode'],
@@ -94,6 +99,12 @@ def build_publication(publication, manifest):
         'timeout_ms':manifest['timeout_ms'],
         'error_limit':manifest['error_limit'],
     }
+    if ref:
+        payload['manifest']['reference']={
+            'name':ref['name'],
+            'sha256':ref['sha256'],
+            'games_per_group':rounds*len(seeds),
+        }
     return payload
 
 def sign(payload, key_file):

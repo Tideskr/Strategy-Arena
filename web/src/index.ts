@@ -1,10 +1,11 @@
 type Env = { DB:D1Database; ASSETS:Fetcher; ARENA_PUBLISH_TOKEN?:string; ARENA_SIGNING_PUBLIC_KEYS?:string };
-type Row = {group:number;score:number;rank:number;name?:string};
+type Row = {group:number;score:number;rank:number;name?:string;ref_score?:number};
 type Proof = {algorithm:'Ed25519';key_id:string;payload:string;signature:string};
+type Reference = {name:string;sha256:string;games_per_group:number};
 type Manifest = {rules_version:string;evaluator_sha256:string;sandbox_sha256:string|null;execution_mode:'demo'|'runsc';
   baselines:Record<string,number>;games_per_group:number;total_matches:number;
   schedule:'sorted'|'shuffle';history:'round'|'immediate';sampling:'match'|'call';
-  mask_probability:string;timeout_ms:number;error_limit:number};
+  mask_probability:string;timeout_ms:number;error_limit:number;reference?:Reference};
 type Status = 'running'|'waiting'|'delayed'|'published'|'empty'|'expired';
 type Snapshot = {day:string;status:Status;groups:number;rounds:number;seed_count:number;aggregation:'sum'|'best';rows?:Row[];seeds?:number[];manifest?:Manifest;proof?:Proof};
 
@@ -45,19 +46,27 @@ export function parse(value:unknown, at:number):Snapshot|null {
   const seen=new Set<number>();
   let prior=Infinity, rankIndex=0, previousGroup=0;
   pub.rows=[];
+  let hasRef:boolean|null=null;
   for (const [i,row] of rows.entries()) {
     if (!record(row)) return null;
-    const {group,rank,score,name}=row;
+    const {group,rank,score,name,ref_score}=row;
     const named=Object.hasOwn(row,'name');
-    if (Object.keys(row).length!==(named?4:3)) return null;
+    const hasRowRef=Object.hasOwn(row,'ref_score');
+    if (hasRef===null) hasRef=hasRowRef;
+    else if (hasRef!==hasRowRef) return null;
+    if (Object.keys(row).length!==3+(named?1:0)+(hasRowRef?1:0)) return null;
     if (named&&(typeof name!=='string'||name.length>12||name.trim()!==name||
         /[^A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff ·_-]/u.test(name)||!/[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]/u.test(name))) return null;
+    if (hasRowRef&&!int(ref_score,-100_000_000,100_000_000)) return null;
     if (!int(group,1,9999)||seen.has(group)||!int(score,-100_000_000,100_000_000)||!int(rank,1,47)||
         score>prior||(score===prior&&group<=previousGroup)) return null;
     if(score!==prior) rankIndex=i+1;
     if(rank!==rankIndex) return null;
     seen.add(group);prior=score;previousGroup=group;
-    pub.rows.push(typeof name==='string'?{group,rank,score,name}:{group,rank,score});
+    const entry:Row={group,rank,score};
+    if (typeof name==='string') entry.name=name;
+    if (typeof ref_score==='number') entry.ref_score=ref_score;
+    pub.rows.push(entry);
   }
   pub.seeds=seeds;
   return pub;
@@ -72,15 +81,18 @@ function unb64url(s:unknown,max:number):Uint8Array<ArrayBuffer> {
 const sha=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const toHex=(raw:Uint8Array)=>Array.from(raw,x=>x.toString(16).padStart(2,'0')).join('');
 const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:false});
-const policyNames=new Set(['allc','alld','grim','random','tft']);
+const policyNames=new Set(['allc','alld','grim','random','tft','bayes_lite']);
+const refNameRe=/^[a-z0-9_-]{1,32}$/;
 
 function parseManifest(value:unknown,s:Snapshot):Manifest|null {
-  if(!record(value) || Object.keys(value).length!==13) return null;
+  if(!record(value)) return null;
+  const hasRef=Object.hasOwn(value,'reference');
+  if(Object.keys(value).length!==(hasRef?14:13)) return null;
   const {rules_version,evaluator_sha256,sandbox_sha256,execution_mode,baselines,games_per_group,total_matches,
-    schedule,history,sampling,mask_probability,timeout_ms,error_limit}=value;
-  if((rules_version!=='arena-rules-2'&&rules_version!=='arena-rules-1')||!sha(evaluator_sha256)||(sandbox_sha256!==null&&!sha(sandbox_sha256))||
+    schedule,history,sampling,mask_probability,timeout_ms,error_limit,reference}=value;
+  if((rules_version!=='arena-rules-3'&&rules_version!=='arena-rules-2'&&rules_version!=='arena-rules-1')||!sha(evaluator_sha256)||(sandbox_sha256!==null&&!sha(sandbox_sha256))||
     (execution_mode!=='demo'&&execution_mode!=='runsc')||(execution_mode==='runsc'&&sandbox_sha256===null)||
-    !record(baselines)||Object.keys(baselines).length>5||
+    !record(baselines)||Object.keys(baselines).length>policyNames.size||
     (schedule!=='sorted'&&schedule!=='shuffle')||(history!=='round'&&history!=='immediate')||
     (sampling!=='match'&&sampling!=='call')||typeof mask_probability!=='string'||
     !/^-?\d(?:\.\d+)?(?:e-\d{1,3})?$/.test(mask_probability)||Number(mask_probability)<0||Number(mask_probability)>1||
@@ -94,8 +106,19 @@ function parseManifest(value:unknown,s:Snapshot):Manifest|null {
   if(s.groups<1||roster<2||
      games_per_group!==s.rounds*(roster-1)*(s.aggregation==='sum'?s.seed_count:1)||
      total_matches!==s.rounds*s.seed_count*roster*(roster-1)/2) return null;
-  return {rules_version,evaluator_sha256,sandbox_sha256,execution_mode,baselines:baselineConfig,
+  const rowsHaveRef=Boolean(s.rows?.length&&Object.hasOwn(s.rows[0],'ref_score'));
+  if(hasRef!==rowsHaveRef) return null;
+  let refOut:Reference|undefined;
+  if(hasRef){
+    if(!record(reference)||Object.keys(reference).length!==3||
+      typeof reference.name!=='string'||!refNameRe.test(reference.name)||
+      !sha(reference.sha256)||reference.games_per_group!==s.rounds*s.seed_count) return null;
+    refOut={name:reference.name,sha256:reference.sha256,games_per_group:reference.games_per_group};
+  }
+  const out:Manifest={rules_version,evaluator_sha256,sandbox_sha256,execution_mode,baselines:baselineConfig,
     games_per_group,total_matches,schedule,history,sampling,mask_probability,timeout_ms,error_limit};
+  if(refOut) out.reference=refOut;
+  return out;
 }
 
 export async function verifySigned(value:unknown,at:number,pinned?:string):Promise<Snapshot|null> {

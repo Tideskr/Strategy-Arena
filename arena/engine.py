@@ -1,6 +1,7 @@
 """Deterministic league over an injected, isolated strategy backend."""
 import hashlib
 import random
+import re
 from collections import deque
 from itertools import combinations
 
@@ -29,15 +30,19 @@ def _histories(roster, saved):
 def _compact(history):
     return {k:[(''.join(a), ''.join(b)) for a,b in v] for k,v in history.items()}
 
-def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_matches=16):
+def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_matches=16, *, ref_id=None):
     """One seed. A checkpoint always describes a boundary between complete matches.
 
     V1 snapshots with only next_round are still readable by this engine.
     Deployments must still honor the evaluator revision pinned by the run.
+    When ref_id is provided, it plays one isolated exhibition match per student
+    at the end of each round without touching main-league scores, errors,
+    histories, or RNG streams.
     """
     if type(checkpoint_matches) is not int or not 1 <= checkpoint_matches <= 128:
         raise ValueError('checkpoint match batch must be 1..128')
-    roster = sorted(players)
+    roster = sorted(p for p in players if p != ref_id)
+    students = [p for p in roster if p < 10000]
     scores = dict.fromkeys(roster, 0) if start is None else {int(k):v for k,v in start['scores'].items()}
     errors = {k:{} for k in roster} if start is None else {int(k):v for k,v in start['errors'].items()}
     hist = _histories(roster, start['history'] if start else {})
@@ -54,12 +59,25 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
         raise ValueError('checkpoint does not match this league')
     prob, mode, timing = config['mask'], config['sampling'], config['history']
 
+    if ref_id is not None:
+        ref_scores = dict.fromkeys(students, 0) if not start or 'ref_scores' not in start else {int(k):v for k,v in start['ref_scores'].items()}
+        ref_errors = {k:{} for k in (*students, ref_id)} if not start or 'ref_errors' not in start else {int(k):v for k,v in start['ref_errors'].items()}
+        ref_hist = deque(maxlen=20)
+        if start and 'ref_history' in start:
+            ref_hist.extend((tuple(a), tuple(b)) for a, b in start['ref_history'])
+    else:
+        ref_scores = ref_errors = ref_hist = None
+
     def save(rnd, match, round_history=None):
         frame = dict(next_round=rnd, next_match=match, scores=dict(scores),
                      errors={k:dict(v) for k,v in errors.items()},
                      history=_compact(hist), calls=calls, matches=count)
         if round_history is not None:
             frame['round_history'] = round_history
+        if ref_id is not None:
+            frame['ref_scores'] = dict(ref_scores)
+            frame['ref_errors'] = {k:dict(v) for k,v in ref_errors.items()}
+            frame['ref_history'] = [(''.join(a), ''.join(b)) for a, b in ref_hist]
         checkpoint(frame)
     def visible(rows, key):
         padded = [(MASK, MASK)]*(20-len(rows))+list(rows)
@@ -136,12 +154,52 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             if checkpoint and completed < matches_per_round and completed-committed >= checkpoint_matches:
                 save(rnd, completed, frozen_compact)
                 committed = completed
+        if ref_id is not None:
+            # Isolated exhibition matches against the non-scoring strong reference.
+            # Main-league scores, errors, histories, and RNG streams remain untouched.
+            for p in students:
+                moves = {p: (), ref_id: ()}
+                match_errors = {p: dict(ref_errors[p]), ref_id: dict(ref_errors[ref_id])}
+                score_p = 0
+                views = {}
+                if mode == 'match':
+                    views[p] = visible(ref_hist, derive(seed, 'ref_mask', rnd, p, ref_id))
+                    views[ref_id] = visible(hist[p], derive(seed, 'ref_mask', rnd, ref_id, p))
+                for step, (t, s, r, pun) in enumerate(PAYOUT):
+                    next_moves = {}
+                    for actor, opp, opp_h in ((p, ref_id, ref_hist), (ref_id, p, hist[p])):
+                        if sum(match_errors[actor].values()) >= 3:
+                            next_moves[actor] = 'c'
+                            continue
+                        v = views[actor] if mode == 'match' else visible(opp_h, derive(seed, 'ref_mask', rnd, actor, opp, step))
+                        args = (rnd, step, actor, moves[actor], opp, moves[opp], PAYOUT, *v)
+                        val, error = call(actor, args, derive(seed, 'ref_decision', rnd, actor, opp, step))
+                        if not error and (type(val) is not str or val not in ('c', 'b')):
+                            error = 'invalid'
+                        if error:
+                            match_errors[actor][error] = match_errors[actor].get(error, 0) + 1
+                            val = 'c'
+                        next_moves[actor] = val
+                    x, y = next_moves[p], next_moves[ref_id]
+                    moves[p] += (x,)
+                    moves[ref_id] += (y,)
+                    pa = r if x == y == 'c' else pun if x == y else t if x == 'b' else s
+                    score_p += pa
+                ref_scores[p] += score_p
+                ref_errors.update(match_errors)
+                ref_hist.append((moves[ref_id], moves[p]))
         if checkpoint:
             save(rnd+1, 0)
-    return dict(scores=scores, errors=errors, calls=calls, matches=count)
+    out = dict(scores=scores, errors=errors, calls=calls, matches=count)
+    if ref_id is not None:
+        out['ref_scores'] = ref_scores
+    return out
 
 DEFAULT = dict(rounds=8, mask=.2, sampling='match', history='immediate', schedule='shuffle', seed_count=5,
-               fixed_seeds=None, aggregation='sum', baselines={})
+               fixed_seeds=None, aggregation='sum', baselines={}, reference=None)
+
+BASELINE_POLICIES = frozenset({'allc', 'alld', 'tft', 'grim', 'random', 'bayes_lite'})
+REF_NAME_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
 
 def config_of(values):
     if set(values)-DEFAULT.keys():
@@ -156,6 +214,19 @@ def config_of(values):
     if f is not None and (not isinstance(f,list) or len(f)!=c['seed_count'] or any(type(n) is not int or not 0<=n<2**53 for n in f) or len(set(f))!=len(f)):
         raise ValueError('invalid seeds')
     b=c['baselines']
-    if not isinstance(b,dict) or len(b)>5 or any(k not in ('allc','alld','tft','grim','random') or type(w) is not int or not 1<=w<=100 for k,w in b.items()):
+    if not isinstance(b,dict) or len(b)>len(BASELINE_POLICIES) or any(k not in BASELINE_POLICIES or type(w) is not int or not 1<=w<=100 for k,w in b.items()):
         raise ValueError('invalid baselines')
+    ref=c['reference']
+    if ref is not None:
+        if (not isinstance(ref,dict) or not set(ref).issubset({'name','path'}) or 'name' not in ref
+            or not isinstance(ref['name'],str) or not REF_NAME_RE.fullmatch(ref['name'])):
+            raise ValueError('invalid reference')
+        if 'path' in ref and ref['path'] is not None:
+            if not isinstance(ref['path'],str) or not ref['path'].strip():
+                raise ValueError('invalid reference path')
+            c['reference']={'name':ref['name'],'path':ref['path']}
+        else:
+            if ref['name'] not in BASELINE_POLICIES:
+                raise ValueError('unknown built-in reference')
+            c['reference']={'name':ref['name']}
     return c

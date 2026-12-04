@@ -215,6 +215,16 @@ class Store:
                    publish_at=cutoff(day,8), timeout_ms=500, error_limit=3)
             if team_names:
                 m['team_names']=team_names
+            ref=config.get('reference')
+            if ref:
+                if ref.get('path'):
+                    ref_src=Path(ref['path']).read_bytes()
+                    if not 0<len(ref_src)<=32768:
+                        raise RuntimeError('reference source must be 1..32768 bytes')
+                    m['reference']=dict(name=ref['name'],path=ref['path'],sha256=digest(ref_src))
+                else:
+                    ref_src=EXAMPLES[ref['name']]
+                    m['reference']=dict(name=ref['name'],example=ref['name'],sha256=digest(ref_src))
             db.execute("INSERT INTO runs(day,manifest,status) VALUES(?,?,'frozen')",(day,dump(m)))
             db.executemany('INSERT INTO seeds(day,idx) VALUES(?,?)',[(day,i) for i in range(len(seedlist))])
             return m
@@ -251,7 +261,9 @@ class Store:
                 row=db.execute('SELECT config FROM settings WHERE at<? ORDER BY at DESC LIMIT 1',(cutoff(day),)).fetchone()
                 return json.loads(row['config']) if row else DEFAULT
             def rule_view(config):
-                return config | {'fixed_seeds':config['fixed_seeds'] is not None}
+                ref=config.get('reference')
+                return config | {'fixed_seeds':config['fixed_seeds'] is not None,
+                                 'reference':ref['name'] if isinstance(ref,dict) else None}
             current=rule_view(current if current is not None else settings(today))
             next_rules=rule_view(settings(tomorrow))
             audit=[dict(row) for row in db.execute('SELECT at,actor,team,action FROM admin_invites ORDER BY seq DESC LIMIT 8')]

@@ -98,12 +98,18 @@ function updateSortIndicators() {
 
 function rerenderBoard() {
   if (!state.snapshot?.rows?.length) return;
-  updateSortIndicators();
   const gamesPerGroup = state.snapshot.manifest?.games_per_group || null;
+  const refGames = state.snapshot.manifest?.reference?.games_per_group || null;
+  if (state.sortKey === 'ref' && !refGames) {
+    state.sortKey = 'rank';
+    state.sortDir = 'asc';
+  }
+  updateSortIndicators();
   renderPodium({ rows: state.snapshot.rows, gamesPerGroup });
   renderStandings({
     rows: state.snapshot.rows,
     gamesPerGroup,
+    refGames,
     sortKey: state.sortKey,
     sortDir: state.sortDir,
     searchQuery: state.searchQuery,

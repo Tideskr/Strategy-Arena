@@ -71,3 +71,26 @@ class Engine(unittest.TestCase):
         self.assertEqual(execute(code,(0,)*9,384),execute(code,(0,)*9,384))
         for src in ["import os","def strategy(x=[]): pass","global x"]:
             with self.assertRaises(ValueError): load(src)
+    def test_reference_exhibition_is_isolated_and_resumable(self):
+        cfg=config_of({'rounds':3,'baselines':{'bayes_lite':1},'reference':{'name':'tft'}})
+        def fn(i,a,s):
+            if i==20000:
+                return ('b' if a[5] and a[5][-1]=='b' else 'c'),None
+            if a[4]==20000 and i==1 and a[0]==0 and a[1]<3:
+                return 'c','exception'
+            return ('b' if (i+s)%3==0 else 'c'),None
+        without_ref=run([1,2,10000],fn,99,cfg)
+        saved=[]
+        with_ref=run([1,2,10000,20000],fn,99,cfg,checkpoint=lambda x:saved.append(json.loads(json.dumps(x))),ref_id=20000)
+        for key in ('scores','errors','calls','matches'):
+            self.assertEqual(with_ref[key],without_ref[key])
+        self.assertEqual(set(with_ref['ref_scores']),{1,2})
+        resumed=run([1,2,10000,20000],fn,99,cfg,saved[0],ref_id=20000)
+        self.assertEqual(with_ref,resumed)
+    def test_bayes_lite_example_passes_policy(self):
+        from pathlib import Path
+        src=(Path(__file__).resolve().parents[1]/'examples'/'bayes_lite.py').read_text(encoding='utf-8')
+        code=load(src)
+        h=(('m',)*25,)*20
+        self.assertIn(execute(code,(0,0,1,(),2,(),PAYOUT,h,h),7),('c','b'))
+        self.assertEqual(execute(code,(0,24,1,('c',)*24,2,('c',)*24,PAYOUT,h,h),7),'b')

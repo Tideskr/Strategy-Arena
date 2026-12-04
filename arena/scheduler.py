@@ -27,10 +27,13 @@ def _int_setting(name, default, low, high):
 def eval_scope(path):
     return digest(os.fsencode(Path(path).resolve()))[:24]
 
+REF_ID = 20000
+
 def seed_job(path, m, idx, demo, deadline):
     if deadline is not None and now()>=deadline:
         raise TimeoutError('lease window ended')
     store=Store(path)
+    ref=m.get('reference')
     with store.tx() as db:
         row=db.execute('SELECT state,result FROM seeds WHERE day=? AND idx=?',(m['day'],idx)).fetchone()
         if row['result']:
@@ -46,6 +49,11 @@ def seed_job(path, m, idx, demo, deadline):
             if src is None or digest(src)!=meta['sha256']:
                 raise RuntimeError('frozen source integrity failure')
             guests[int(p)] = Guest(src,demo,scope=None if demo else eval_scope(path))
+        if ref:
+            ref_src=Path(ref['path']).read_bytes() if ref.get('path') else EXAMPLES[ref['example']]
+            if digest(ref_src)!=ref['sha256']:
+                raise RuntimeError('frozen reference integrity failure')
+            guests[REF_ID] = Guest(ref_src,demo,scope=None if demo else eval_scope(path))
     live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,52)
     batch=_int_setting('ARENA_CHECKPOINT_MATCHES',16,1,128)
     pool=GuestPool(guests,live)
@@ -65,7 +73,8 @@ def seed_job(path, m, idx, demo, deadline):
         return pool.call(i,a,seed)
     try:
         result=run(guests,call,m['seeds'][idx],m['config'],state,
-                   lambda value: snapshot('state', value),batch)
+                   lambda value: snapshot('state', value),batch,
+                   ref_id=REF_ID if ref else None)
     finally:
         pool.close()
     snapshot('result', result)
@@ -105,7 +114,12 @@ def evaluate(store,m,demo,parallel,deadline=None):
             if i in errors:
                 for k,n in counts.items():
                     errors[i][k]=errors[i].get(k,0)+n
-    result=dict(rows=rank(scores),errors=errors,calls=sum(r['calls'] for r in results),
+    rows=rank(scores)
+    if m.get('reference'):
+        ref_scores={i:sum(r['ref_scores'].get(str(i),r['ref_scores'].get(i)) for r in results) for i in students}
+        for row in rows:
+            row['ref_score']=ref_scores[row['group']]
+    result=dict(rows=rows,errors=errors,calls=sum(r['calls'] for r in results),
                 matches=sum(r['matches'] for r in results))
     with store.tx(True) as db:
         cur=db.execute("UPDATE runs SET status='ready',result=? WHERE day=? AND status='running'",(dump(result),day))

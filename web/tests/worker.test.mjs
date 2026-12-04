@@ -74,6 +74,18 @@ test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifes
     rows:Array.from({length:47},(_,i)=>({group:9901+i,score:100-i,rank:i+1,name})),
     manifest:{...payload.manifest,games_per_group:368,total_matches:8648}};
   a.deepEqual((await verifySigned(seal(full),release,pin)).rows,full.rows);
+
+  // arena-rules-3 with bayes_lite baseline and non-scoring exhibition reference
+  const v3={...payload,rows:[{group:1,score:8,rank:1,ref_score:410},{group:2,score:-3,rank:2,ref_score:280}],
+    manifest:{...payload.manifest,rules_version:'arena-rules-3',baselines:{bayes_lite:1},
+      games_per_group:16,total_matches:24,
+      reference:{name:'guard8',sha256:'b'.repeat(64),games_per_group:8}}};
+  const verifiedV3=await verifySigned(seal(v3),release,pin);
+  a.equal(verifiedV3.manifest.reference.name,'guard8');
+  a.equal(verifiedV3.rows[0].ref_score,410);
+  // Mismatched reference presence or games_per_group must be rejected
+  a.equal(await verifySigned(seal({...v3,rows:payload.rows}),release,pin),null);
+  a.equal(await verifySigned(seal({...v3,manifest:{...v3.manifest,reference:{...v3.manifest.reference,games_per_group:9}}}),release,pin),null);
 });
 
 test('worker sets strict CSP, caches static assets briefly, keeps API no-store, and skips prior query when unpublished',async()=>{

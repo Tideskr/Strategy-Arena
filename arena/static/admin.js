@@ -22,7 +22,7 @@ const RUN_STATUS = {
   empty: { label: '未成赛', tone: '' },
   expired: { label: '已超期', tone: 'badge-bad' },
 };
-const BASELINE = { allc: 'AllC', alld: 'AllD', tft: 'TFT', grim: 'Grim', random: 'Random' };
+const BASELINE = { allc: 'AllC', alld: 'AllD', tft: 'TFT', grim: 'Grim', random: 'Random', bayes_lite: 'BayesLite' };
 const RULE_FIELDS = [
   ['轮数', (r) => `${r.rounds} 轮`],
   ['随机种子', (r) => `${r.seed_count} 个 · ${r.fixed_seeds ? '固定' : '每日随机'}`],
@@ -31,6 +31,7 @@ const RULE_FIELDS = [
   ['历史更新', (r) => (r.history === 'immediate' ? '每场结束后' : '每轮结束后')],
   ['历史遮蔽', (r) => `${percent.format(r.mask)} · ${r.sampling === 'match' ? '按场固定' : '按调用重采'}`],
   ['基准策略', (r) => Object.entries(r.baselines || {}).map(([k, w]) => `${BASELINE[k] || k}×${w}`).join('、') || '无'],
+  ['强基准（不计分）', (r) => r.reference || '无'],
 ];
 
 const state = {
