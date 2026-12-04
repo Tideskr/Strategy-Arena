@@ -129,3 +129,39 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(view['runs'][0]['finished'], 0)
         self.assertEqual(view['runs'][0]['seed_count'], 5)
         self.assertEqual(view['teams'][0]['name'], '晨星')
+
+    def test_batch_new_invites_are_atomic_and_reserve_capacity(self):
+        path = '/admin/workspace/api/invite-batch'
+        headers = {'X-Arena-Admin-User': self.user, 'Origin': self.origin}
+        original = self.store.invite(102)
+        self.assertEqual(self.request(path, {'first': 101, 'count': 3})[0], 401)
+        self.assertEqual(self.request(path, {'first': 101, 'count': 3}, **headers)[0], 409)
+        self.assertEqual([row['team'] for row in self.store.admin_overview()['teams']], [102])
+        self.assertEqual(self.store.admin_overview()['audit'], [])
+        self.assertEqual(self.request(path, {'first': 9999, 'count': 2}, **headers)[0], 400)
+        status, body = self.request(path, {'first': 1, 'count': 46}, **headers)
+        self.assertEqual(status, 201)
+        invites = json.loads(body)['invites']
+        self.assertEqual([item['group'] for item in invites], list(range(1, 47)))
+        self.assertEqual(len({item['invite'] for item in invites}), 46)
+        self.assertEqual(self.store.admin_overview()['remaining'], 0)
+        self.assertEqual(self.request(path, {'first': 101, 'count': 1}, **headers)[0], 409)
+        self.assertEqual(self.store.enroll(original)['group'], 102)
+        status, body = self.request('/admin/workspace/api/invite', {'group': 102, 'reissue': True}, **headers)
+        self.assertEqual(status, 201)
+        self.assertEqual(json.loads(body)['group'], 102)
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM admin_invites WHERE action='issue'").fetchone()[0], 46)
+
+    def test_paused_team_keeps_its_seat_until_its_credentials_are_released(self):
+        for team in (9901, 9902):
+            self.store.enroll(self.store.invite(team))
+            self.store.member(team, False)
+        self.assertEqual(self.store.admin_overview()['remaining'], 45)
+        with self.store.tx(write=True) as db:
+            db.execute('UPDATE teams SET token=NULL WHERE id=9901')
+        overview = self.store.admin_overview()
+        self.assertEqual(overview['remaining'], 46)
+        self.assertEqual([row['team'] for row in overview['teams']], [9902])
+        self.assertEqual(len(self.store.invite_batch(1, 46, actor=self.user)), 46)
+        self.assertEqual(self.store.admin_overview()['remaining'], 0)

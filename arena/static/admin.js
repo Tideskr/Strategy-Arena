@@ -23,7 +23,7 @@ const fields = [
   ['基准策略及权重', (rules) => baselines(rules.baselines)],
 ];
 let overview;
-let issued;
+let issued = [];
 let busy = false;
 
 function tableRow(...values) {
@@ -78,7 +78,8 @@ function renderTeams() {
     return row;
   });
   $('teams-body').replaceChildren(...(out.length ? out : [emptyRow('找不到小组。', 6)]));
-  $('teams-total').textContent = `${overview.teams.length} 个小组，容量 47 组`;
+  $('teams-total').textContent = `已占用 ${overview.teams.length} 组 · 总容量 ${overview.capacity} 组 · 剩余 ${overview.remaining} 组`;
+  $('batch-count').max = overview.remaining;
 }
 
 function renderOverview() {
@@ -111,7 +112,7 @@ async function refresh() {
 async function run(action) {
   if (busy) return;
   busy = true;
-  $('refresh-admin').disabled = $('issue-invite').disabled = true;
+  $('refresh-admin').disabled = $('issue-invite').disabled = $('issue-batch').disabled = true;
   $('admin-error').hidden = true;
   try {
     await action();
@@ -121,18 +122,57 @@ async function run(action) {
     if (!overview) $('admin-status').textContent = '数据加载失败';
   } finally {
     busy = false;
-    $('refresh-admin').disabled = $('issue-invite').disabled = false;
+    $('refresh-admin').disabled = false;
+    $('issue-invite').disabled = $('issue-batch').disabled = overview?.remaining === 0;
   }
+}
+
+function invitation({ group, invite }) {
+  const consoleUrl = new URL('/submit', window.location.origin);
+  return `Strategy Arena 第 ${group} 组\n控制台 ${consoleUrl}\n一次性邀请码 ${invite}`;
+}
+
+async function copyInvitations(button, list) {
+  try {
+    await navigator.clipboard.writeText(list.map(invitation).join('\n\n'));
+    button.textContent = '已复制';
+  } catch {
+    button.textContent = '复制失败';
+  }
+}
+
+function showInvites(list) {
+  issued = list;
+  const multiple = issued.length > 1;
+  $('issued-heading').textContent = multiple
+    ? `已签发 ${issued.length} 个一次性邀请码`
+    : `第 ${issued[0].group} 组的一次性邀请码`;
+  const rows = issued.map((entry) => {
+    const row = document.createElement('li');
+    const team = document.createElement('span');
+    team.textContent = `第 ${entry.group} 组`;
+    const code = document.createElement('code');
+    code.className = 'mono';
+    code.textContent = entry.invite;
+    const button = document.createElement('button');
+    button.className = 'btn btn-secondary btn-sm';
+    button.type = 'button';
+    button.textContent = multiple ? '复制本组' : '复制发给小组的信息';
+    button.setAttribute('aria-label', `复制第 ${entry.group} 组邀请`);
+    button.addEventListener('click', () => copyInvitations(button, [entry]));
+    row.append(team, code, button);
+    return row;
+  });
+  $('issued-codes').replaceChildren(...rows);
+  $('issued-invite').hidden = false;
+  $('copy-invite').hidden = !multiple;
+  $('copy-invite').textContent = '复制全部邀请';
+  $('issued-invite').scrollIntoView({ block: 'nearest' });
 }
 
 function issue(group, reissue) {
   run(async () => {
-    issued = await api('invite', { group, reissue });
-    $('issued-heading').textContent = `第 ${issued.group} 组的一次性邀请码`;
-    $('issued-code').textContent = issued.invite;
-    $('issued-invite').hidden = false;
-    $('copy-invite').textContent = '复制发给小组的信息';
-    $('issued-invite').scrollIntoView({ block: 'nearest' });
+    showInvites([await api('invite', { group, reissue })]);
     if (!reissue) $('invite-form').reset();
     await refresh();
   });
@@ -142,20 +182,23 @@ $('invite-form').addEventListener('submit', (event) => {
   event.preventDefault();
   issue($('issue-group').valueAsNumber, false);
 });
+$('invite-batch-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const first = $('batch-first').valueAsNumber;
+  const count = $('batch-count').valueAsNumber;
+  run(async () => {
+    const result = await api('invite-batch', { first, count });
+    showInvites(result.invites);
+    $('invite-batch-form').reset();
+    await refresh();
+  });
+});
 $('team-query').addEventListener('input', renderTeams);
 $('refresh-admin').addEventListener('click', () => run(refresh));
 $('hide-invite').addEventListener('click', () => {
-  issued = undefined;
-  $('issued-code').textContent = '';
+  issued = [];
+  $('issued-codes').replaceChildren();
   $('issued-invite').hidden = true;
 });
-$('copy-invite').addEventListener('click', async () => {
-  const consoleUrl = new URL('/submit', window.location.origin);
-  try {
-    await navigator.clipboard.writeText(`Strategy Arena 第 ${issued.group} 组\n控制台 ${consoleUrl}\n一次性邀请码 ${issued.invite}`);
-    $('copy-invite').textContent = '已复制';
-  } catch {
-    $('copy-invite').textContent = '复制失败，请手动选中邀请码';
-  }
-});
+$('copy-invite').addEventListener('click', () => copyInvitations($('copy-invite'), issued));
 run(refresh);

@@ -63,11 +63,27 @@
               <button id="issue-invite" class="btn btn-primary" type="submit">签发邀请码</button>
             </div>
           </form>
+          <details class="admin-batch">
+            <summary class="btn btn-secondary btn-sm">批量生成邀请码</summary>
+            <form id="invite-batch-form" class="admin-batch-form">
+              <div class="admin-actions admin-batch-fields">
+                <div class="field admin-field">
+                  <label for="batch-first">起始组号</label>
+                  <input id="batch-first" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="例如 101" required>
+                </div>
+                <div class="field admin-field">
+                  <label for="batch-count">小组数量</label>
+                  <input id="batch-count" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 10" required>
+                </div>
+              </div>
+              <button id="issue-batch" class="btn btn-primary btn-sm" type="submit">签发这一批</button>
+            </form>
+          </details>
           <div id="issued-invite" class="inline-alert inline-alert-success" hidden>
             <strong id="issued-heading"></strong>
-            <code id="issued-code" class="mono admin-invite-code"></code>
+            <ul id="issued-codes" class="admin-invite-list"></ul>
             <div class="admin-actions">
-              <button id="copy-invite" class="btn btn-secondary btn-sm" type="button">复制发给小组的信息</button>
+              <button id="copy-invite" class="btn btn-secondary btn-sm" type="button">复制全部邀请</button>
               <button id="hide-invite" class="btn btn-ghost btn-sm" type="button">收起</button>
             </div>
           </div>

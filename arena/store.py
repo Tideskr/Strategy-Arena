@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
+TEAM_LIMIT = 47
 def now():
     return time.time_ns()//1000
 
@@ -73,21 +74,37 @@ class Store:
     def invite(self,team,*,actor=None,reissue=None):
         if not 1<=team<=9999:
             raise ValueError('invalid team number')
+        return self._issue_invites((team,),actor,reissue)[0]['invite']
+    def invite_batch(self,first,count,*,actor):
+        if not 1<=count<=TEAM_LIMIT or not 1<=first<=first+count-1<=9999:
+            raise ValueError(f'组号须在 1–9999 之间，每批可签发 1–{TEAM_LIMIT} 组')
+        return self._issue_invites(range(first,first+count),actor,reissue=False)
+    def _issue_invites(self,teams,actor,reissue):
         with self.tx(True) as db:
-            if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
-                raise ValueError('team retired; owner must resolve deletion first')
-            exists=db.execute('SELECT 1 FROM teams WHERE id=?',(team,)).fetchone()
-            if reissue is not None and bool(exists)!=reissue:
-                raise InviteConflict('该组已存在，请从小组列表重新签发' if exists else '找不到该小组')
-            if not exists and db.execute('SELECT COUNT(*) FROM teams WHERE id NOT IN (SELECT team FROM retired)').fetchone()[0]>=47:
-                raise ValueError('league is at its 47-team limit')
-            raw=secrets.token_urlsafe(32)
-            db.execute('INSERT INTO teams(id,invite) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET invite=excluded.invite',
-                       (team,digest(raw.encode())))
-            if actor is not None:
-                db.execute('INSERT INTO admin_invites(at,actor,team,action) VALUES(?,?,?,?)',
-                           (now(),actor,team,'reissue' if exists else 'issue'))
-        return raw
+            existing={}
+            for team in teams:
+                if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
+                    raise InviteConflict(f'第 {team} 组已退役，请使用其他组号')
+                exists=db.execute('SELECT 1 FROM teams WHERE id=?',(team,)).fetchone() is not None
+                if reissue is not None and exists!=reissue:
+                    raise InviteConflict(f'组号 {team} 已被使用' if exists else '找不到该小组')
+                existing[team]=exists
+            # An outstanding invite or access token reserves a seat, including for paused teams.
+            reserved={row[0] for row in db.execute('SELECT id FROM teams WHERE token IS NOT NULL OR invite IS NOT NULL')}
+            remaining=TEAM_LIMIT-len(reserved)
+            if len(existing.keys()-reserved)>remaining:
+                raise InviteConflict(f'剩余 {remaining} 个正式名额，请减少签发数量')
+            issued=[]
+            at=now()
+            for team,exists in existing.items():
+                raw=secrets.token_urlsafe(32)
+                db.execute('INSERT INTO teams(id,invite) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET invite=excluded.invite',
+                           (team,digest(raw.encode())))
+                if actor is not None:
+                    db.execute('INSERT INTO admin_invites(at,actor,team,action) VALUES(?,?,?,?)',
+                               (at,actor,team,'reissue' if exists else 'issue'))
+                issued.append(dict(group=team,invite=raw))
+        return issued
     def enroll(self,raw,at=None):
         with self.tx(True) as db:
             row=db.execute('SELECT id,token FROM teams WHERE invite=?',(digest(raw.encode()),)).fetchone()
@@ -215,7 +232,7 @@ class Store:
                        (SELECT name FROM team_names WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS name,
                        COALESCE((SELECT active FROM membership WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1),0) AS active,
                        (SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS version
-                  FROM teams t WHERE t.id NOT IN (SELECT team FROM retired) ORDER BY t.id
+                  FROM teams t WHERE t.token IS NOT NULL OR t.invite IS NOT NULL ORDER BY t.id
             """)]
             runs=[]
             current=None
@@ -238,7 +255,8 @@ class Store:
             current=rule_view(current if current is not None else settings(today))
             next_rules=rule_view(settings(tomorrow))
             audit=[dict(row) for row in db.execute('SELECT at,actor,team,action FROM admin_invites ORDER BY seq DESC LIMIT 8')]
-        return dict(teams=teams,runs=runs,today=today,next_day=tomorrow,rules=current,next_rules=next_rules,audit=audit)
+        return dict(teams=teams,capacity=TEAM_LIMIT,remaining=TEAM_LIMIT-len(teams),
+                    runs=runs,today=today,next_day=tomorrow,rules=current,next_rules=next_rules,audit=audit)
     def cleanup(self, at=None):
         at=now() if at is None else at
         seven, thirty = at-7*86400*10**6,at-30*86400*10**6
