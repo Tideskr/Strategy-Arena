@@ -3,145 +3,273 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>管理员后台 · Strategy Arena</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>管理后台 · Strategy Arena</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/submit/console.css">
-  <script type="module" src="/js/theme.js"></script>
   <script type="module" src="./admin.js"></script>
 </head>
-<body>
-  <div class="app-shell">
-    <div class="top-block">
-      <header class="topbar">
-        <div class="container topbar-inner">
-          <a class="brand" href="/admin/">
-            <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                <path d="M9 12l2 2 4-4"/>
-              </svg>
-            </span>
-            <span class="brand-title">Strategy Arena</span>
-          </a>
-          <div class="topbar-right admin-actions">
-            <a class="btn btn-ghost btn-sm" href="/">公开榜单</a>
-            <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button">切换主题</button>
-          </div>
-        </div>
-      </header>
-      <div class="container hero admin-hero">
-        <h1>管理员后台</h1>
-        <nav class="admin-actions" aria-label="后台导航">
-          <a class="btn btn-ghost btn-sm" href="#teams">小组与邀请码</a>
-          <a class="btn btn-ghost btn-sm" href="#runs">评测进度</a>
-          <a class="btn btn-ghost btn-sm" href="#rules">联赛设置</a>
-        </nav>
+<body class="page-admin">
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="./" aria-label="管理后台首页">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2.2" fill="currentColor"/><rect x="13.3" y="3.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="3.3" y="13.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13" y="13" width="8.5" height="8.5" rx="2.2" fill="currentColor" opacity=".3"/></svg>
+        <span>Strategy Arena</span>
+        <span class="brand-tag">管理后台</span>
+      </a>
+      <nav class="nav" aria-label="后台导航">
+        <a href="#teams">小组</a>
+        <a href="#runs">评测</a>
+        <a href="#rules">赛制</a>
+      </nav>
+      <div class="header-right">
+        <span id="sync-state" class="sync-state" role="status">连接中…</span>
+        <button id="refresh-admin" class="icon-btn" type="button" aria-label="立即刷新" title="立即刷新">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+        </button>
+        <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">公开榜单</a>
+        <button id="theme-toggle" class="icon-btn theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换主题">
+          <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+          <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></svg>
+        </button>
       </div>
     </div>
+  </header>
 
-    <main class="container admin-main">
-      <div class="admin-status admin-actions">
-        <p id="admin-status" role="status">正在读取联赛数据…</p>
-        <button id="refresh-admin" class="btn btn-secondary btn-sm" type="button">刷新</button>
+  <main class="container admin-main">
+    <div class="admin-title">
+      <div>
+        <h1>联赛总览</h1>
+        <p id="admin-subtitle">正在读取联赛数据…</p>
       </div>
-      <p id="admin-error" class="inline-alert inline-alert-error" role="alert" hidden></p>
+      <button id="open-invite" class="btn btn-primary" type="button" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        签发邀请码
+      </button>
+    </div>
 
-      <div id="admin-content" class="workspace" hidden>
-        <section id="teams" class="panel admin-card" aria-labelledby="teams-heading">
+    <p id="admin-error" class="callout callout-bad" role="alert" hidden></p>
+
+    <div id="admin-skeleton" class="card empty">
+      <div class="empty-icon is-accent" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+      </div>
+      <h3>正在读取联赛数据…</h3>
+    </div>
+
+    <div id="admin-content" class="stack" hidden>
+      <section class="card kpis" aria-label="关键指标">
+        <div class="kpi">
+          <span class="stat-label">名额占用</span>
+          <span class="stat-value"><span id="kpi-used">—</span><small id="kpi-capacity">/ 47</small></span>
+          <div id="kpi-capacity-meter" class="meter" aria-hidden="true"><span></span></div>
+          <span id="kpi-remaining" class="stat-foot">—</span>
+        </div>
+        <button class="kpi kpi-btn" type="button" data-filter="active">
+          <span class="stat-label">参赛中</span>
+          <span id="kpi-active" class="stat-value">—</span>
+          <span class="meter-gap" aria-hidden="true"></span>
+          <span id="kpi-active-foot" class="stat-foot">已激活且未暂停</span>
+        </button>
+        <button class="kpi kpi-btn" type="button" data-filter="pending">
+          <span class="stat-label">待激活</span>
+          <span id="kpi-pending" class="stat-value">—</span>
+          <span class="meter-gap" aria-hidden="true"></span>
+          <span class="stat-foot">邀请码尚未使用</span>
+        </button>
+        <button class="kpi kpi-btn" type="button" data-filter="noversion">
+          <span class="stat-label">缺少生效版本</span>
+          <span id="kpi-noversion" class="stat-value">—</span>
+          <span class="meter-gap" aria-hidden="true"></span>
+          <span class="stat-foot">已激活但没有可用策略</span>
+        </button>
+        <div class="kpi">
+          <span class="stat-label">今日评测</span>
+          <span id="kpi-run" class="stat-value">—</span>
+          <div id="kpi-run-meter" class="meter" aria-hidden="true"><span></span></div>
+          <span id="kpi-run-foot" class="stat-foot">—</span>
+        </div>
+      </section>
+
+      <section id="attention" class="card attention" aria-labelledby="attention-heading">
+        <div class="attention-head">
+          <h2 id="attention-heading">需要关注</h2>
+          <span id="attention-count" class="badge"></span>
+        </div>
+        <ul id="attention-list" class="attention-list"></ul>
+      </section>
+
+      <div class="admin-grid">
+        <section id="teams" class="card" aria-labelledby="teams-heading">
           <div class="card-head">
             <div>
-              <h2 id="teams-heading">小组与邀请码</h2>
-              <p id="teams-total" class="section-sub"></p>
+              <h2 id="teams-heading" class="card-title">小组与邀请码</h2>
+              <p id="teams-total" class="card-sub">—</p>
             </div>
           </div>
-          <form id="invite-form" class="field admin-field">
-            <label for="issue-group">为新小组签发邀请码</label>
-            <div class="input-with-action">
-              <input id="issue-group" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="小组编号" required>
-              <button id="issue-invite" class="btn btn-primary" type="submit">签发邀请码</button>
-            </div>
-          </form>
-          <details class="admin-batch">
-            <summary class="btn btn-secondary btn-sm">批量生成邀请码</summary>
-            <form id="invite-batch-form" class="admin-batch-form">
-              <div class="admin-actions admin-batch-fields">
-                <div class="field admin-field">
-                  <label for="batch-first">起始组号</label>
-                  <input id="batch-first" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="例如 101" required>
-                </div>
-                <div class="field admin-field">
-                  <label for="batch-count">小组数量</label>
-                  <input id="batch-count" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 10" required>
-                </div>
-              </div>
-              <button id="issue-batch" class="btn btn-primary btn-sm" type="submit">签发这一批</button>
-            </form>
-          </details>
-          <div id="issued-invite" class="inline-alert inline-alert-success" hidden>
-            <strong id="issued-heading"></strong>
-            <ul id="issued-codes" class="admin-invite-list"></ul>
-            <div class="admin-actions">
-              <button id="copy-invite" class="btn btn-secondary btn-sm" type="button">复制全部邀请</button>
-              <button id="hide-invite" class="btn btn-ghost btn-sm" type="button">收起</button>
+          <div class="teams-toolbar">
+            <label class="input-affix">
+              <span class="sr-only">查找小组</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+              <input id="team-query" class="input" type="search" autocomplete="off" placeholder="组名或组号">
+            </label>
+            <div id="team-filter" class="seg" role="group" aria-label="按状态筛选">
+              <button type="button" data-filter="all" aria-pressed="true">全部<span class="seg-count" data-count="all"></span></button>
+              <button type="button" data-filter="active" aria-pressed="false">参赛中<span class="seg-count" data-count="active"></span></button>
+              <button type="button" data-filter="paused" aria-pressed="false">已暂停<span class="seg-count" data-count="paused"></span></button>
+              <button type="button" data-filter="pending" aria-pressed="false">待激活<span class="seg-count" data-count="pending"></span></button>
+              <button type="button" data-filter="noversion" aria-pressed="false">无版本<span class="seg-count" data-count="noversion"></span></button>
             </div>
           </div>
-          <div class="field admin-field admin-search">
-            <label for="team-query">查找小组</label>
-            <input id="team-query" type="text" autocomplete="off" placeholder="输入组名或组号">
-          </div>
-          <div class="table-wrap" tabindex="0" aria-label="小组列表">
-            <table class="versions-table admin-table">
-              <thead><tr>
-                <th scope="col">组号</th><th scope="col">组名</th><th scope="col">参赛状态</th>
-                <th scope="col">待使用邀请码</th><th scope="col">生效版本</th><th scope="col" class="col-action">操作</th>
-              </tr></thead>
+          <div class="table-wrap" role="region" aria-labelledby="teams-heading" tabindex="0">
+            <table class="table teams-table">
+              <thead>
+                <tr>
+                  <th scope="col">组号</th>
+                  <th scope="col">组名</th>
+                  <th scope="col">状态</th>
+                  <th scope="col" class="col-invite">邀请码</th>
+                  <th scope="col">生效版本</th>
+                  <th scope="col" class="r"><span class="sr-only">操作</span></th>
+                </tr>
+              </thead>
               <tbody id="teams-body"></tbody>
             </table>
           </div>
-          <details class="admin-audit">
-            <summary>最近签发记录</summary>
-            <div class="table-wrap" tabindex="0" aria-label="邀请码签发记录">
-              <table class="versions-table admin-table">
-                <thead><tr><th scope="col">北京时间</th><th scope="col">管理员</th><th scope="col">组号</th><th scope="col">操作</th></tr></thead>
-                <tbody id="audit-body"></tbody>
+        </section>
+
+        <div class="stack">
+          <section id="runs" class="card" aria-labelledby="runs-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="runs-heading" class="card-title">评测进度</h2>
+                <p class="card-sub">最近 14 个比赛日</p>
+              </div>
+            </div>
+            <div id="runs-today" class="runs-today"></div>
+            <ul id="runs-list" class="runs-list"></ul>
+          </section>
+
+          <section id="rules" class="card" aria-labelledby="rules-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="rules-heading" class="card-title">赛制</h2>
+                <p id="next-freeze" class="card-sub">—</p>
+              </div>
+              <span id="rules-diff" class="badge" hidden></span>
+            </div>
+            <div class="table-wrap">
+              <table class="table rules-table">
+                <thead><tr><th scope="col">规则</th><th scope="col">今日</th><th scope="col">下次冻结</th></tr></thead>
+                <tbody id="rules-body"></tbody>
               </table>
             </div>
-          </details>
-        </section>
+          </section>
 
-        <section id="runs" class="panel admin-card" aria-labelledby="runs-heading">
-          <div class="card-head">
-            <div>
-              <h2 id="runs-heading">评测进度</h2>
-              <p id="today-run" class="section-sub"></p>
+          <section class="card" aria-labelledby="audit-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="audit-heading" class="card-title">最近签发记录</h2>
+                <p class="card-sub">只记录操作者与组号，不保存邀请码</p>
+              </div>
             </div>
-          </div>
-          <div class="table-wrap" tabindex="0" aria-label="最近评测">
-            <table class="versions-table admin-table">
-              <thead><tr><th scope="col">比赛日期</th><th scope="col">状态</th><th scope="col">完成种子</th><th scope="col">发布情况</th></tr></thead>
-              <tbody id="runs-body"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section id="rules" class="panel admin-card" aria-labelledby="rules-heading">
-          <div class="card-head">
-            <div>
-              <h2 id="rules-heading">联赛设置</h2>
-              <p id="next-freeze" class="section-sub"></p>
-            </div>
-          </div>
-          <div class="table-wrap" tabindex="0" aria-label="联赛规则">
-            <table class="versions-table admin-table">
-              <thead><tr><th scope="col">规则</th><th scope="col">当前赛程</th><th scope="col">下次冻结</th></tr></thead>
-              <tbody id="rules-body"></tbody>
-            </table>
-          </div>
-        </section>
+            <ul id="audit-list" class="audit-list"></ul>
+          </section>
+        </div>
       </div>
-    </main>
-  </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>Strategy Arena · 托管方后台</p>
+      <p>时间均为北京时间（UTC+8）</p>
+    </div>
+  </footer>
+
+  <!-- Issue invites -->
+  <dialog id="invite-dialog" class="dialog" aria-labelledby="invite-title">
+    <div class="dialog-head">
+      <span class="dialog-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6"/></svg>
+      </span>
+      <div>
+        <h2 id="invite-title" class="dialog-title">签发邀请码</h2>
+        <p id="invite-capacity" class="dialog-desc">—</p>
+      </div>
+    </div>
+    <div class="dialog-body stack">
+      <div id="invite-mode" class="seg seg-block" role="tablist" aria-label="签发方式">
+        <button id="mode-single" type="button" role="tab" aria-selected="true" aria-controls="invite-form">单个小组</button>
+        <button id="mode-batch" type="button" role="tab" aria-selected="false" aria-controls="invite-batch-form" tabindex="-1">批量连续组号</button>
+      </div>
+      <form id="invite-form" class="invite-form" role="tabpanel" aria-labelledby="mode-single" novalidate>
+        <div class="field">
+          <label class="label" for="issue-group">组号</label>
+          <input id="issue-group" class="input num" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="例如 122" required>
+          <p class="hint">必须是未被使用的新组号。已有小组请在列表中点「补发」。</p>
+        </div>
+      </form>
+      <form id="invite-batch-form" class="invite-form" role="tabpanel" aria-labelledby="mode-batch" novalidate hidden>
+        <div class="two">
+          <div class="field">
+            <label class="label" for="batch-first">起始组号</label>
+            <input id="batch-first" class="input num" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="例如 201" required>
+          </div>
+          <div class="field">
+            <label class="label" for="batch-count">数量</label>
+            <input id="batch-count" class="input num" type="number" min="1" step="1" inputmode="numeric" placeholder="例如 10" required>
+          </div>
+        </div>
+        <p id="batch-preview" class="invite-preview">填写后显示将签发的组号范围。</p>
+      </form>
+      <p id="invite-error" class="callout callout-bad" role="alert" hidden></p>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn btn-secondary" type="button" data-close>取消</button>
+      <button id="invite-submit" class="btn btn-primary" type="button">签发</button>
+    </div>
+  </dialog>
+
+  <!-- Issued codes (shown once) -->
+  <dialog id="issued-dialog" class="dialog dialog-wide" aria-labelledby="issued-heading">
+    <div class="dialog-head">
+      <span class="dialog-icon is-warn" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg>
+      </span>
+      <div>
+        <h2 id="issued-heading" class="dialog-title">邀请码已签发</h2>
+        <p class="dialog-desc">邀请码只在这里显示一次，关闭后无法再次查看。请通过私密渠道分别发给对应小组。</p>
+      </div>
+    </div>
+    <div class="dialog-body">
+      <ul id="issued-codes" class="invite-list"></ul>
+    </div>
+    <div class="dialog-foot">
+      <button id="copy-invite" class="btn btn-secondary" type="button">复制全部邀请</button>
+      <button id="hide-invite" class="btn btn-primary" type="button">已发送，关闭</button>
+    </div>
+  </dialog>
+
+  <!-- Generic confirmation -->
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+    <div class="dialog-head">
+      <span class="dialog-icon is-warn" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+      </span>
+      <div>
+        <h2 id="confirm-title" class="dialog-title"></h2>
+        <p id="confirm-desc" class="dialog-desc"></p>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <button id="confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+      <button id="confirm-ok" class="btn btn-primary" type="button">确认</button>
+    </div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

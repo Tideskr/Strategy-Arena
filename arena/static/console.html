@@ -3,396 +3,364 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Strategy Arena · 小组控制台</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>小组控制台 · Strategy Arena</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./console.css">
   <script type="module" src="./console.js"></script>
 </head>
-<body>
-  <div class="app-shell">
-    <div class="top-block">
-      <header class="topbar">
-        <div class="container topbar-inner">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                <path d="M9 12l2 2 4-4"/>
-              </svg>
-            </span>
-            <span class="brand-title">Strategy Arena</span>
-            <span class="brand-sub">小组控制台</span>
-          </div>
-
-          <div class="topbar-right">
-            <a class="btn btn-ghost btn-sm" href="/help/">参赛指南</a>
-            <div class="meta-inline" title="提交前请核对控制台网址是否与托管方公布的一致">
-              <span class="host-dot" aria-hidden="true"></span>
-              <span class="meta-label">入口</span>
-              <code id="host-origin" class="mono">—</code>
-            </div>
-            <div class="meta-inline" title="每日北京时间 00:00 冻结策略版本">
-              <span class="meta-label">距 00:00 冻结</span>
-              <time id="freeze-countdown" class="num">--:--:--</time>
-            </div>
-
-            <button id="signout-btn" class="btn btn-ghost btn-sm" type="button" hidden title="仅清除本页内存中的访问令牌，不影响参赛资格">
-              退出登录
-            </button>
-
-            <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题" title="切换主题（仅本页生效）">
-              <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4"/>
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-              </svg>
-              <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <!-- Hero while signed out -->
-      <section id="auth-hero" class="hero hero-auth">
-        <div class="container">
-          <p class="eyebrow">可信托管方专用提交界面</p>
-          <h1>进入小组工作区</h1>
-          <p class="hero-desc">使用已有小组访问令牌登录，或通过托管方发放的一次性邀请码完成首次激活。</p>
-        </div>
-      </section>
-
-      <!-- Hero while signed in: team identity + live status -->
-      <section id="ws-hero" class="hero hero-ws" hidden aria-label="本组当前状态概览">
-        <div class="container">
-          <p class="eyebrow">小组控制台</p>
-          <div class="identity-row">
-            <div class="identity-group">
-              <h1 id="team-heading">第 — 组</h1>
-              <span id="membership-badge" class="status-badge status-neutral">
-                <span class="status-dot" aria-hidden="true"></span>
-                <span id="membership-badge-text">—</span>
-              </span>
-              <span id="schedule-sync-badge" class="inline-tag" hidden></span>
-            </div>
-            <div class="overview-actions">
-              <span class="ws-clock-inline">
-                <span class="meta-label">北京时间</span>
-                <time id="ws-beijing-clock" class="num">--:--:--</time>
-              </span>
-              <button id="refresh-me-btn" class="btn btn-secondary btn-sm" type="button">刷新状态</button>
-              <button id="toggle-membership-btn" class="btn btn-ghost btn-sm" type="button">—</button>
-            </div>
-          </div>
-
-          <div class="telemetry">
-            <div class="telemetry-item">
-              <span class="telemetry-label">当前生效版本（下次冻结使用）</span>
-              <div class="telemetry-value num" id="kpi-current">暂无</div>
-              <span class="telemetry-foot mono truncate-inline" id="kpi-current-hash">尚未提交有效策略</span>
-            </div>
-            <div class="telemetry-item">
-              <span class="telemetry-label">今日已冻结版本</span>
-              <div class="telemetry-value num" id="kpi-frozen">未冻结</div>
-              <span class="telemetry-foot mono truncate-inline" id="kpi-frozen-hash">今日 00:00 未纳入参赛名单</span>
-            </div>
-            <div class="telemetry-item">
-              <span class="telemetry-label">今日运行错误汇总</span>
-              <div class="telemetry-value num" id="kpi-errors-total">0 次</div>
-              <span class="telemetry-foot" id="kpi-errors-detail">北京时间 08:00 后公布当日统计</span>
-            </div>
-          </div>
-        </div>
-      </section>
+<body class="page-console">
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/" aria-label="返回公开总榜">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2.2" fill="currentColor"/><rect x="13.3" y="3.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="3.3" y="13.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13" y="13" width="8.5" height="8.5" rx="2.2" fill="currentColor" opacity=".3"/></svg>
+        <span>Strategy Arena</span>
+        <span class="brand-tag">小组控制台</span>
+      </a>
+      <nav class="nav" aria-label="站点导航">
+        <a href="/">总榜</a>
+        <a href="/help/">参赛指南</a>
+      </nav>
+      <div class="header-right">
+        <span class="clock" title="每日北京时间 00:00 冻结策略版本"><span>距冻结</span><strong id="freeze-countdown">--:--:--</strong></span>
+        <button id="signout-btn" class="btn btn-ghost btn-sm" type="button" hidden title="清除本页内存中的访问令牌，不影响参赛资格">退出登录</button>
+        <button id="theme-toggle" class="icon-btn theme-toggle" type="button" aria-label="切换浅色或深色主题" title="切换主题（仅本页生效）">
+          <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+          <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></svg>
+        </button>
+      </div>
     </div>
+  </header>
 
-    <main class="container main-content">
-      <!-- Domain verification notice -->
-      <section class="security-strip" aria-label="安全核验提示">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-        </svg>
-        <p>
-          提交前请核对地址栏域名与托管方独立公布的 HTTPS 域名一致。访问令牌<strong>仅保存在本页内存</strong>，不写入 Cookie 或本地存储；刷新页面后需重新输入，切勿在公开榜单网站粘贴邀请码或令牌。
-        </p>
-      </section>
-
-      <!-- Authentication view -->
-      <section id="auth-view" class="auth-layout" aria-label="身份认证">
-        <div class="auth-card">
-          <h2 class="auth-title">身份验证</h2>
-
-          <div class="tab-bar" role="tablist" aria-label="登录方式">
-            <button id="tab-login" class="tab-btn is-active" type="button" role="tab" aria-selected="true" aria-controls="panel-login">令牌登录</button>
-            <button id="tab-enroll" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-enroll">邀请码激活</button>
-          </div>
-
-          <form id="panel-login" class="auth-form" role="tabpanel" aria-labelledby="tab-login">
-            <div class="field">
-              <label for="token-input">小组访问令牌（Bearer Token）</label>
-              <div class="input-with-action">
-                <input id="token-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 43 位小组访问令牌…" required>
-                <button id="toggle-token-vis" class="btn btn-secondary" type="button">显示</button>
-              </div>
-              <p class="field-hint">令牌绑定本组编号，仅留存于当前标签页内存。</p>
-            </div>
-            <div class="form-actions">
-              <button id="login-submit" class="btn btn-primary btn-block" type="submit">验证并进入控制台</button>
-            </div>
-          </form>
-
-          <form id="panel-enroll" class="auth-form" role="tabpanel" aria-labelledby="tab-enroll" hidden>
-            <div class="field">
-              <label for="invite-input">一次性激活邀请码</label>
-              <div class="input-with-action">
-                <input id="invite-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴托管方私发的一次性邀请码…" required>
-                <button id="toggle-invite-vis" class="btn btn-secondary" type="button">显示</button>
-              </div>
-              <p class="field-hint">邀请码仅可使用一次。激活后系统将签发新的访问令牌，请立即妥善备份。</p>
-            </div>
-            <div class="form-actions">
-              <button id="enroll-submit" class="btn btn-primary btn-block" type="submit">激活并生成访问令牌</button>
-            </div>
-          </form>
-
-          <p id="auth-error" class="inline-alert inline-alert-error" role="alert" hidden></p>
+  <main class="container console-main">
+    <!-- ================= Sign in ================= -->
+    <section id="auth-view" class="auth" aria-labelledby="auth-title">
+      <div class="auth-card card">
+        <div class="auth-head">
+          <p class="eyebrow">可信托管方 · 小组提交入口</p>
+          <h1 id="auth-title">进入小组控制台</h1>
+          <p class="muted">用小组访问令牌登录；首次参赛请用托管方私发的一次性邀请码激活。</p>
         </div>
 
-        <aside class="auth-aside">
-          <h2>托管方时间与规则速览</h2>
-          <dl class="rule-brief">
-            <div class="rule-brief-item">
-              <dt><span class="rule-index num">01</span>00:00 冻结</dt>
-              <dd>北京时间 00:00 前通过验证的最新有效策略进入当日评测，等于或晚于 00:00 的提交顺延至次日。</dd>
-            </div>
-            <div class="rule-brief-item">
-              <dt><span class="rule-index num">02</span>失败不覆盖</dt>
-              <dd>未通过语法或白名单检查时返回 422，原有生效版本与今日冻结版本均不受影响。</dd>
-            </div>
-            <div class="rule-brief-item">
-              <dt><span class="rule-index num">03</span>单文件规范</dt>
-              <dd>UTF-8 编码 Python 源文件，体积上限 <code class="mono">32 KiB</code>（32,768 字节）。</dd>
-            </div>
-            <div class="rule-brief-item">
-              <dt><span class="rule-index num">04</span>CLI 提交</dt>
-              <dd>亦可在本机运行 <code class="mono">python -m arena.client &lt;控制台网址&gt; submit strategy.py</code>。</dd>
-            </div>
-          </dl>
-          <div class="beijing-now-row">
-            <span>当前北京时间</span>
-            <time id="auth-beijing-clock" class="num">--:--:--</time>
-          </div>
-        </aside>
-      </section>
+        <div class="seg seg-block" role="tablist" aria-label="登录方式">
+          <button id="tab-login" type="button" role="tab" aria-selected="true" aria-controls="panel-login">令牌登录</button>
+          <button id="tab-enroll" type="button" role="tab" aria-selected="false" aria-controls="panel-enroll" tabindex="-1">邀请码激活</button>
+        </div>
 
-      <!-- Authenticated workspace -->
-      <div id="workspace-view" class="workspace" hidden>
-        <section id="new-token-banner" class="panel token-banner" hidden aria-label="新签发访问令牌保存提示">
-          <div class="token-banner-head">
-            <div>
-              <h2>小组已激活 — 请立即备份您的访问令牌</h2>
-              <p class="section-sub">该令牌仅在本次激活时明文展示一次，刷新页面后将从内存清除且无法找回（遗失需联系托管方重新发放邀请）。</p>
-            </div>
-            <span class="inline-tag tag-warn">仅显示一次</span>
-          </div>
-          <div class="token-display-row">
-            <code id="issued-token-value" class="mono token-code"></code>
-            <div class="token-actions">
-              <button id="toggle-issued-btn" class="btn btn-secondary btn-sm" type="button">隐藏</button>
-              <button id="copy-issued-btn" class="btn btn-primary btn-sm" type="button">复制令牌</button>
-              <button id="dismiss-issued-btn" class="btn btn-ghost btn-sm" type="button">我已保存，收起</button>
-            </div>
-          </div>
-        </section>
-
-        <form id="team-name-form" class="panel team-name-card">
+        <form id="panel-login" class="stack auth-form" role="tabpanel" aria-labelledby="tab-login">
           <div class="field">
-            <label for="team-name-input">公开小组名称</label>
-            <div class="input-with-action">
-              <input id="team-name-input" type="text" autocomplete="off" aria-describedby="team-name-hint" required>
-              <button id="team-name-save" class="btn btn-secondary" type="submit">保存名称</button>
+            <label class="label" for="token-input">小组访问令牌</label>
+            <div class="input-group">
+              <input id="token-input" class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 43 位访问令牌" required>
+              <button id="toggle-token-vis" class="btn btn-secondary" type="button" aria-controls="token-input">显示</button>
             </div>
-            <p id="team-name-hint" class="field-hint">最多 12 个字符，可用汉字、英文字母、数字、空格及 · _ -。改名在下次冻结后随新榜单公开。</p>
+            <p class="hint">令牌只保存在当前标签页内存中，刷新页面后需重新输入。</p>
           </div>
+          <button id="login-submit" class="btn btn-primary btn-lg btn-block" type="submit">登录</button>
         </form>
 
-        <div class="workspace-grid">
-          <!-- Left: strategy submission (primary action) -->
-          <section class="panel upload-card" aria-labelledby="upload-heading">
-            <div class="card-head">
-              <div>
-                <h2 id="upload-heading">提交新策略版本</h2>
-                <p class="section-sub">上传单文件 Python 策略，通过沙箱预检后自动设为下次冻结生效版本。</p>
-              </div>
-              <span class="inline-tag">≤ 32 KiB · UTF-8</span>
+        <form id="panel-enroll" class="stack auth-form" role="tabpanel" aria-labelledby="tab-enroll" hidden>
+          <div class="field">
+            <label class="label" for="invite-input">一次性邀请码</label>
+            <div class="input-group">
+              <input id="invite-input" class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴托管方私发的邀请码" required>
+              <button id="toggle-invite-vis" class="btn btn-secondary" type="button" aria-controls="invite-input">显示</button>
             </div>
+            <p class="hint">邀请码只能使用一次。激活后会签发新的访问令牌，请立即备份。</p>
+          </div>
+          <button id="enroll-submit" class="btn btn-primary btn-lg btn-block" type="submit">激活并签发令牌</button>
+        </form>
 
-            <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="点击或拖拽 Python 策略文件到此处">
-              <input id="file-input" class="sr-only" type="file" accept=".py,text/x-python,text/plain">
-              <div class="dropzone-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                  <polyline points="17 8 12 3 7 8"/>
-                  <line x1="12" y1="3" x2="12" y2="15"/>
-                </svg>
-              </div>
-              <p class="dropzone-title">点击选择或拖拽 <code class="mono">.py</code> 策略文件到此处</p>
-              <p class="dropzone-sub">仅上传原始 UTF-8 字节流 · 限频每分钟最多 4 次</p>
-            </div>
+        <p id="auth-error" class="callout callout-bad" role="alert" hidden></p>
 
-            <div id="file-preview-box" class="file-preview" hidden>
-              <div class="file-preview-head">
-                <div class="file-meta">
-                  <strong id="file-name" class="mono">—</strong>
-                  <span id="file-size-text" class="muted-note num">—</span>
-                </div>
-                <button id="clear-file-btn" class="btn btn-ghost btn-xs" type="button">清除</button>
-              </div>
-
-              <div class="size-meter-wrap" aria-hidden="true">
-                <svg id="size-meter-svg" class="size-meter-svg" viewBox="0 0 300 8" preserveAspectRatio="none">
-                  <rect class="meter-track" x="0" y="0" width="300" height="8" rx="4"/>
-                  <rect id="size-meter-fill" class="meter-fill" x="0" y="0" width="0" height="8" rx="4"/>
-                </svg>
-              </div>
-
-              <div class="precheck-rows">
-                <div class="precheck-row"><span>UTF-8 编码预检</span><span id="check-utf8" class="num">—</span></div>
-                <div class="precheck-row"><span>客户端 SHA-256</span><code id="check-sha256" class="mono truncate-hash">计算中…</code></div>
-              </div>
-
-              <details id="code-preview-details" class="code-preview-details">
-                <summary>预览文件内容（只读）</summary>
-                <pre><code id="code-preview-text" class="mono"></code></pre>
-              </details>
-            </div>
-
-            <div class="submit-row">
-              <button id="submit-strategy-btn" class="btn btn-primary" type="button" disabled>验证并提交策略</button>
-              <span id="submit-hint" class="muted-note">请先选择合规的 .py 文件</span>
-            </div>
-
-            <div id="submit-feedback" class="inline-alert" role="status" hidden></div>
-
-            <details class="policy-details">
-              <summary>策略接口签名与 <code class="mono">arena-python-2</code> 白名单速查</summary>
-              <div class="policy-body">
-                <p><strong>入口函数：</strong>文件需定义 <code class="mono">def strategy(*args):</code>（接收 9 个位置参数），返回 <code class="mono">'c'</code>（合作）或 <code class="mono">'b'</code>（背叛）。</p>
-                <ol class="arg-list">
-                  <li><code class="mono">args[0]</code>：当前轮次编号（0 开始）</li>
-                  <li><code class="mono">args[1]</code>：本场当前步数（0 – 24）</li>
-                  <li><code class="mono">args[2]</code> / <code class="mono">args[3]</code>：己方编号 / 己方本场已出序列</li>
-                  <li><code class="mono">args[4]</code> / <code class="mono">args[5]</code>：对手编号 / 对手本场已出序列</li>
-                  <li><code class="mono">args[6]</code>：25 步收益表 <code class="mono">((T, S, R, P), ...)</code></li>
-                  <li><code class="mono">args[7]</code> / <code class="mono">args[8]</code>：对手最近 20 场已遮蔽历史（己方/对方视角，缺失或遮蔽为 <code class="mono">'m'</code>）</li>
-                </ol>
-                <p><strong>允许导入模块：</strong><code class="mono">__future__</code>, <code class="mono">bisect</code>, <code class="mono">collections</code>, <code class="mono">dataclasses</code>, <code class="mono">decimal</code>, <code class="mono">fractions</code>, <code class="mono">functools</code>, <code class="mono">heapq</code>, <code class="mono">itertools</code>, <code class="mono">math</code>, <code class="mono">operator</code>, <code class="mono">random</code>（不含 <code class="mono">SystemRandom</code>）, <code class="mono">re</code>, <code class="mono">statistics</code>, <code class="mono">typing</code>。</p>
-                <p><strong>限制：</strong>禁止 <code class="mono">global</code> / <code class="mono">nonlocal</code>、函数可变默认值、文件/网络/子进程操作；单步超时 500 ms，单种子累计 3 次错误后剩余步骤默认合作。</p>
-              </div>
-            </details>
-          </section>
-
-          <!-- Right: errors + recent events -->
-          <div class="stack-col">
-            <section class="panel side-card" aria-labelledby="errors-heading">
-              <div class="card-head compact">
-                <div>
-                  <h2 id="errors-heading">今日运行错误分类</h2>
-                  <p class="section-sub">08:00 后公布本组汇总；单种子累计 3 次触发降级合作</p>
-                </div>
-              </div>
-              <div class="error-strip">
-                <div class="error-stat"><span class="error-label">执行超时</span><strong id="err-timeout" class="num">0</strong><span class="error-code mono">timeout</span></div>
-                <div class="error-stat"><span class="error-label">运行异常</span><strong id="err-exception" class="num">0</strong><span class="error-code mono">exception</span></div>
-                <div class="error-stat"><span class="error-label">非法返回</span><strong id="err-invalid" class="num">0</strong><span class="error-code mono">invalid</span></div>
-              </div>
-              <p id="err-other-note" class="muted-note extra-err-note" hidden></p>
-            </section>
-
-            <section class="panel side-card" aria-labelledby="events-heading">
-              <div class="card-head compact">
-                <div>
-                  <h2 id="events-heading">最近验证记录</h2>
-                  <p class="section-sub">保留最近 20 条策略验证日志（7 天后自动清理）</p>
-                </div>
-              </div>
-              <ul id="events-list" class="event-list"></ul>
-              <p id="events-empty" class="empty-note" hidden>暂无最近验证记录。</p>
-            </section>
+        <div class="origin-check">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
+          <div>
+            <p>提交前请核对当前地址与托管方独立公布的一致，切勿在其他网站粘贴邀请码或令牌。</p>
+            <code id="host-origin" class="origin-url">—</code>
           </div>
         </div>
+      </div>
 
-        <!-- Version history -->
-        <section class="panel versions-card" aria-labelledby="versions-heading">
-          <div class="versions-head">
-            <div>
-              <h2 id="versions-heading">留存版本历史</h2>
-              <p class="section-sub">可随时将任意留存版本恢复为“当前生效版本”，更改将于下次北京时间 00:00 冻结生效。</p>
+      <aside class="auth-aside" aria-labelledby="rules-title">
+        <h2 id="rules-title">提交前须知</h2>
+        <ol class="rule-list">
+          <li><span class="num">00:00</span><div><strong>每日冻结</strong><p>北京时间 00:00 前最后一次通过验证的版本参加当日评测，之后的提交顺延到次日。</p></div></li>
+          <li><span class="num">422</span><div><strong>失败不覆盖</strong><p>没通过语法或白名单检查时，现有版本和今日冻结版本都不受影响。</p></div></li>
+          <li><span class="num">.py</span><div><strong>单文件规范</strong><p>UTF-8 编码的单个 Python 文件，不超过 32 KiB（32,768 字节）。</p></div></li>
+          <li><span class="num">CLI</span><div><strong>命令行提交</strong><p>也可以在本机运行 <code class="inline">python -m arena.client &lt;控制台网址&gt; submit strategy.py</code>。</p></div></li>
+        </ol>
+        <p class="auth-clock">当前北京时间 <time id="auth-beijing-clock" class="num">--:--:--</time></p>
+      </aside>
+    </section>
+
+    <!-- ================= Workspace ================= -->
+    <div id="workspace-view" class="workspace" hidden>
+      <section id="new-token-banner" class="card token-banner" aria-labelledby="token-banner-title" hidden>
+        <div class="token-banner-head">
+          <span class="dialog-icon is-warn" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg>
+          </span>
+          <div>
+            <h2 id="token-banner-title">小组已激活，请立即保存访问令牌</h2>
+            <p>令牌只显示这一次。刷新或关闭页面后无法找回，遗失需联系托管方重新签发邀请码。</p>
+          </div>
+        </div>
+        <div class="token-row">
+          <code id="issued-token-value" class="token-code"></code>
+          <div class="row">
+            <button id="toggle-issued-btn" class="btn btn-secondary btn-sm" type="button">隐藏</button>
+            <button id="copy-issued-btn" class="btn btn-primary btn-sm" type="button">复制令牌</button>
+          </div>
+        </div>
+        <div class="token-foot">
+          <label class="check"><input id="issued-ack" type="checkbox"> 我已把令牌保存到安全的位置</label>
+          <button id="dismiss-issued-btn" class="btn btn-secondary btn-sm" type="button" disabled>完成</button>
+        </div>
+      </section>
+
+      <section class="ws-head" aria-label="小组概况">
+        <div class="ws-identity">
+          <span id="team-avatar" class="ws-avatar" aria-hidden="true">—</span>
+          <div class="ws-titles">
+            <div class="row row-wrap">
+              <h1 id="team-heading">第 — 组</h1>
+              <span id="membership-badge" class="badge badge-dot"><span id="membership-badge-text">—</span></span>
             </div>
-            <span id="versions-count" class="inline-tag num">0 个版本</span>
+            <p id="team-sub" class="muted num">北京时间 <time id="ws-beijing-clock">--:--:--</time></p>
           </div>
+        </div>
+        <div class="row ws-actions">
+          <button id="refresh-me-btn" class="btn btn-secondary btn-sm" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            刷新
+          </button>
+          <button id="toggle-membership-btn" class="btn btn-secondary btn-sm" type="button">—</button>
+        </div>
+      </section>
 
-          <div id="versions-table-wrap" class="table-wrap" hidden>
-            <table class="versions-table">
-              <thead>
-                <tr>
-                  <th scope="col">版本</th>
-                  <th scope="col">状态</th>
-                  <th scope="col">源码 SHA-256</th>
-                  <th scope="col" class="is-num">提交时间（北京时间）</th>
-                  <th scope="col" class="col-action">操作</th>
-                </tr>
-              </thead>
-              <tbody id="versions-body"></tbody>
-            </table>
-          </div>
-          <p id="versions-empty" class="empty-note versions-empty-pad" hidden>尚未提交过通过验证的策略版本。</p>
-        </section>
+      <section class="card pipeline" aria-label="版本与冻结状态">
+        <div class="pipe-cell">
+          <span class="stat-label">今日参赛版本</span>
+          <span id="kpi-frozen" class="stat-value">—</span>
+          <span id="kpi-frozen-hash" class="stat-foot truncate">—</span>
+        </div>
+        <div class="pipe-flow" aria-hidden="true">
+          <span class="pipe-flow-label">距下次冻结 <strong id="pipe-countdown" class="num">--:--:--</strong></span>
+          <span class="pipe-flow-line"></span>
+        </div>
+        <div class="pipe-cell">
+          <span class="stat-label">下次冻结版本</span>
+          <span id="kpi-current" class="stat-value">—</span>
+          <span id="kpi-current-hash" class="stat-foot truncate">—</span>
+        </div>
+        <div class="pipe-cell pipe-status">
+          <span id="schedule-sync-badge" class="badge" hidden></span>
+          <p id="schedule-sync-text" class="stat-foot"></p>
+        </div>
+        <div class="pipe-cell pipe-errors">
+          <span class="stat-label">今日运行错误</span>
+          <span id="kpi-errors-total" class="stat-value">—</span>
+          <span id="kpi-errors-detail" class="stat-foot">北京时间 08:00 后公布</span>
+        </div>
+      </section>
 
-        <!-- Danger zone -->
-        <section class="danger-zone" aria-labelledby="danger-heading">
-          <div class="danger-inner">
-            <div>
-              <h2 id="danger-heading">退出联赛并撤销凭据</h2>
-              <p class="danger-desc">
-                此操作将<strong>立即永久撤销本组访问令牌</strong>、清除验证日志并按保留规则清理留存源码（已冻结场次与公开历史总榜不受影响）。如需暂时停赛请使用“下次冻结起退出”；仅离开本页请点击右上角“退出登录”。
-              </p>
+      <div class="ws-grid">
+        <div class="stack ws-main">
+          <section class="card" aria-labelledby="upload-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="upload-heading" class="card-title">提交新版本</h2>
+                <p class="card-sub">上传单个 Python 文件，通过沙箱验证后自动成为下次冻结版本。</p>
+              </div>
+              <span class="badge badge-outline">≤ 32 KiB · UTF-8</span>
             </div>
-            <button id="open-delete-modal-btn" class="btn btn-danger-outline btn-sm" type="button">撤销凭据并申请删除</button>
-          </div>
-        </section>
-      </div>
-    </main>
+            <div class="card-body stack">
+              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入 Python 策略文件">
+                <input id="file-input" class="sr-only" type="file" accept=".py,text/x-python,text/plain" tabindex="-1">
+                <span class="dz-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+                </span>
+                <p class="dz-title"><strong>点击选择</strong>或把 <code class="inline">.py</code> 文件拖到这里</p>
+                <p class="dz-sub">只上传原始 UTF-8 字节 · 每分钟最多提交 4 次</p>
+              </div>
 
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <span>Strategy Arena · 独立托管私有控制台</span>
-        <span>无 Cookie · 令牌仅存页面内存 · 所有时间以北京时间为准</span>
-      </div>
-    </footer>
-  </div>
+              <div id="file-preview-box" class="file-card" hidden>
+                <div class="file-head">
+                  <span class="file-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 13.5L8 15l1.5 1.5M14.5 13.5L16 15l-1.5 1.5"/></svg>
+                  </span>
+                  <div class="file-meta">
+                    <strong id="file-name" class="truncate">—</strong>
+                    <span id="file-size-text" class="num">—</span>
+                  </div>
+                  <button id="clear-file-btn" class="icon-btn" type="button" aria-label="移除所选文件" title="移除">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                  </button>
+                </div>
+                <div id="size-meter" class="meter" aria-hidden="true"><span></span></div>
+                <dl class="kv file-checks">
+                  <dt>UTF-8 编码</dt><dd id="check-utf8">—</dd>
+                  <dt>本地 SHA-256</dt><dd><code id="check-sha256" class="hash">计算中…</code></dd>
+                </dl>
+                <details id="code-preview-details" class="disclosure code-preview">
+                  <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>预览文件内容</summary>
+                  <pre><code id="code-preview-text"></code></pre>
+                </details>
+              </div>
 
-  <!-- High-risk delete confirmation -->
-  <div id="delete-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
-    <div class="modal-card">
-      <h2 id="delete-modal-title">确认撤销访问并申请删除策略？</h2>
-      <p class="modal-desc">
-        确认后将<strong>立即作废当前访问令牌</strong>，并安排删除本组留存策略源码。当前已冻结但未结束的场次及已发布的公开总榜不会被修改。如需重新参与，必须联系托管方解除退组状态并重新发放邀请。
-      </p>
-      <div class="field">
-        <label for="delete-confirm-input">请输入 <code class="mono">DELETE</code> 以确认操作</label>
-        <input id="delete-confirm-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入 DELETE">
+              <div class="submit-row">
+                <button id="submit-strategy-btn" class="btn btn-primary" type="button" disabled>验证并提交</button>
+                <span id="submit-hint" class="hint">请先选择 .py 文件</span>
+              </div>
+              <div id="submit-feedback" class="callout" role="status" hidden></div>
+            </div>
+          </section>
+
+          <section class="card" aria-labelledby="versions-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="versions-heading" class="card-title">版本历史</h2>
+                <p class="card-sub">可将任一留存版本恢复为下次冻结版本，在北京时间 00:00 生效。</p>
+              </div>
+              <span id="versions-count" class="badge num">0 个版本</span>
+            </div>
+            <div id="versions-table-wrap" class="table-wrap versions-wrap" hidden>
+              <table class="table versions-table">
+                <thead>
+                  <tr>
+                    <th scope="col">版本</th>
+                    <th scope="col">状态</th>
+                    <th scope="col" class="col-hash">SHA-256</th>
+                    <th scope="col" class="r">提交时间</th>
+                    <th scope="col" class="r"><span class="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody id="versions-body"></tbody>
+              </table>
+            </div>
+            <div id="versions-empty" class="empty empty-compact" hidden>
+              <h3>还没有通过验证的版本</h3>
+              <p>上传第一份策略后，版本会出现在这里。</p>
+            </div>
+          </section>
+        </div>
+
+        <aside class="stack ws-side">
+          <form id="team-name-form" class="card" aria-labelledby="team-name-title">
+            <div class="card-head">
+              <div>
+                <h2 id="team-name-title" class="card-title">公开组名</h2>
+                <p class="card-sub">与组号一起显示在榜单上，下次冻结后生效。</p>
+              </div>
+            </div>
+            <div class="card-body stack">
+              <div class="input-group">
+                <label class="sr-only" for="team-name-input">公开组名</label>
+                <input id="team-name-input" class="input" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="例如：晨星" aria-describedby="team-name-hint">
+                <button id="team-name-save" class="btn btn-secondary" type="submit">保存</button>
+              </div>
+              <p id="team-name-hint" class="hint">1–12 个字符，可用汉字、字母、数字、空格及 · _ -</p>
+            </div>
+          </form>
+
+          <section class="card" aria-labelledby="events-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="events-heading" class="card-title">最近验证</h2>
+                <p class="card-sub">最近 20 条记录，7 天后自动清理。</p>
+              </div>
+            </div>
+            <ul id="events-list" class="event-list"></ul>
+            <p id="events-empty" class="table-empty" hidden>暂无验证记录。</p>
+          </section>
+
+          <details class="card disclosure ref-card">
+            <summary class="ref-summary">
+              <span>
+                <span class="card-title">策略接口速查</span>
+                <span class="card-sub">入口签名与 <code class="inline">arena-python-2</code> 白名单</span>
+              </span>
+              <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </summary>
+            <div class="ref-body">
+              <p>定义 <code class="inline">def strategy(*args):</code>，接收 9 个位置参数，返回 <code class="inline">'c'</code>（合作）或 <code class="inline">'b'</code>（背叛）。</p>
+              <ol class="arg-list">
+                <li><code>args[0]</code><span>当前轮次（从 0 开始）</span></li>
+                <li><code>args[1]</code><span>本场当前步数（0–24）</span></li>
+                <li><code>args[2]</code><span>己方编号</span></li>
+                <li><code>args[3]</code><span>己方本场已出序列</span></li>
+                <li><code>args[4]</code><span>对手编号</span></li>
+                <li><code>args[5]</code><span>对手本场已出序列</span></li>
+                <li><code>args[6]</code><span>25 步收益表 <code>((T, S, R, P), …)</code></span></li>
+                <li><code>args[7]</code><span>对手最近 20 场历史（己方视角，遮蔽为 <code>'m'</code>）</span></li>
+                <li><code>args[8]</code><span>对手最近 20 场历史（对方视角）</span></li>
+              </ol>
+              <p><strong>可导入：</strong><span class="module-list"><code>__future__</code><code>bisect</code><code>collections</code><code>dataclasses</code><code>decimal</code><code>fractions</code><code>functools</code><code>heapq</code><code>itertools</code><code>math</code><code>operator</code><code>random</code><code>re</code><code>statistics</code><code>typing</code></span></p>
+              <p class="muted"><code class="inline">random</code> 不含 <code class="inline">SystemRandom</code>。禁止 <code class="inline">global</code> / <code class="inline">nonlocal</code>、可变默认参数以及文件、网络、子进程操作。单步超时 500 ms，单个种子累计 3 次错误后剩余步骤默认合作。</p>
+            </div>
+          </details>
+        </aside>
       </div>
-      <div class="modal-actions">
+
+      <section class="card danger-card" aria-labelledby="danger-heading">
+        <div>
+          <h2 id="danger-heading" class="card-title">退出联赛并撤销凭据</h2>
+          <p class="card-sub">立即永久撤销本组访问令牌，清除验证日志，并按保留规则清理源码；已冻结场次与公开历史榜单不受影响。只想暂停请用上方的「暂停参赛」。</p>
+        </div>
+        <button id="open-delete-modal-btn" class="btn btn-danger-soft btn-sm" type="button">撤销凭据并申请删除</button>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>Strategy Arena · 独立托管的私有控制台</p>
+      <p>无 Cookie / 令牌仅存于页面内存 / 时间均为北京时间</p>
+    </div>
+  </footer>
+
+  <!-- Delete confirmation -->
+  <dialog id="delete-modal" class="dialog" aria-labelledby="delete-modal-title">
+    <form method="dialog" id="delete-form">
+      <div class="dialog-head">
+        <span class="dialog-icon is-bad" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+        </span>
+        <div>
+          <h2 id="delete-modal-title" class="dialog-title">撤销访问并申请删除？</h2>
+          <p class="dialog-desc">当前访问令牌会<strong>立即作废</strong>，本组留存源码会被安排删除。已冻结但未结束的场次和已发布的榜单不会改变。重新参赛需联系托管方解除退组并重新发放邀请。</p>
+        </div>
+      </div>
+      <div class="dialog-body field">
+        <label class="label" for="delete-confirm-input">输入 <code class="inline">DELETE</code> 确认</label>
+        <input id="delete-confirm-input" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="DELETE">
+      </div>
+      <div class="dialog-foot">
         <button id="cancel-delete-btn" class="btn btn-secondary" type="button">取消</button>
-        <button id="confirm-delete-btn" class="btn btn-danger" type="button" disabled>确认撤销并删除</button>
+        <button id="confirm-delete-btn" class="btn btn-danger" type="button" disabled>撤销并删除</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Generic confirmation -->
+  <dialog id="confirm-modal" class="dialog" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+    <div class="dialog-head">
+      <span id="confirm-icon" class="dialog-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16h.01"/></svg>
+      </span>
+      <div>
+        <h2 id="confirm-title" class="dialog-title"></h2>
+        <p id="confirm-desc" class="dialog-desc"></p>
       </div>
     </div>
-  </div>
+    <div class="dialog-foot">
+      <button id="confirm-cancel" class="btn btn-secondary" type="button">取消</button>
+      <button id="confirm-ok" class="btn btn-primary" type="button">确认</button>
+    </div>
+  </dialog>
 
-  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

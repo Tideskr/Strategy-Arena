@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -17,9 +18,15 @@ class Limiter:
     def __init__(self):
         self.lock=threading.Lock()
         self.keys=defaultdict(deque)
+        self.ops=0
     def allow(self,key,max_count,period=60):
         at=time.monotonic()
         with self.lock:
+            self.ops+=1
+            if self.ops%128==0:
+                stale=[k for k,q in self.keys.items() if not q or q[-1]<=at-period]
+                for k in stale:
+                    del self.keys[k]
             xs=self.keys[key]
             while xs and xs[0]<=at-period:
                 xs.popleft()
@@ -60,8 +67,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         if self.path.startswith('/admin'):
             self.send_header('Content-Security-Policy',
-                             "default-src 'self'; style-src 'self' https://fonts.googleapis.com; "
-                             "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; "
+                             "default-src 'self'; frame-ancestors 'none'; "
+                             "base-uri 'none'; form-action 'self'")
+        else:
+            self.send_header('Content-Security-Policy',
+                             "default-src 'none'; script-src 'self'; style-src 'self'; "
+                             "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
                              "base-uri 'none'; form-action 'self'")
         self.end_headers()
         self.wfile.write(payload)
@@ -137,6 +148,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             return j
         if post and self.path=='/api/enroll':
+            if not self.server.limiter.allow('enroll',30):
+                raise HTTPError(429,'激活请求过于频繁，请稍后再试')
             body=doc()
             if set(body)!={'invite'} or not isinstance(body['invite'],str):
                 raise ValueError()
@@ -204,7 +217,9 @@ class Handler(BaseHTTPRequestHandler):
             self.response(503,{'error':'隔离评测环境暂不可用'})
         except (TimeoutError,BrokenPipeError,ConnectionResetError):
             return
-        except Exception:
+        except Exception as exc:
+            path=urlsplit(self.path).path
+            print(f'arena.api unhandled {type(exc).__name__} on {"POST" if post else "GET"} {path}',file=sys.stderr,flush=True)
             self.response(500,{'error':'服务暂不可用'})
     def do_GET(self):
         self.handle_safe(False)

@@ -1,15 +1,35 @@
-import { getScheduleTiming } from './js/time.js';
-import './js/theme.js';
+import { beijingDayFraction, getScheduleTiming } from './js/time.js';
 import { buildCliVerifyCommand, verifyProofInBrowser } from './js/verify.js';
+import { copyText, toast } from './js/dom.js';
 import {
   STATUS_META,
-  renderLeader,
   renderManifest,
-  renderStandingsTable,
+  renderPodium,
+  renderStandings,
   renderSummaryStats,
+  stateIcon,
 } from './js/render.js';
 
 const $ = (id) => document.getElementById(id);
+
+function loadPinnedGroup() {
+  try {
+    const raw = localStorage.getItem('arena-pinned-group');
+    const n = raw ? Number(raw) : NaN;
+    return Number.isSafeInteger(n) && n >= 1 && n <= 9999 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePinnedGroup(group) {
+  try {
+    if (group === null) localStorage.removeItem('arena-pinned-group');
+    else localStorage.setItem('arena-pinned-group', String(group));
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
 
 const state = {
   snapshot: null,
@@ -18,32 +38,11 @@ const state = {
   sortKey: 'rank',
   sortDir: 'asc',
   searchQuery: '',
-  pinnedGroup: null,
+  pinnedGroup: loadPinnedGroup(),
   requestSeq: 0,
 };
 
-/* ---------- Toast Feedback ---------- */
-function showToast(message, kind = 'info') {
-  const region = $('toast-region');
-  const toast = document.createElement('div');
-  toast.className = `toast toast-${kind}`;
-  toast.textContent = message;
-  region.append(toast);
-  window.setTimeout(() => {
-    toast.remove();
-  }, 3000);
-}
-
-async function copyText(text, successMsg) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(successMsg, 'success');
-  } catch {
-    showToast('复制失败，请手动选中复制', 'error');
-  }
-}
-
-/* ---------- URL Sync ---------- */
+/* ---------- URL ---------- */
 function readDayFromUrl() {
   const day = new URLSearchParams(window.location.search).get('day');
   return day && /^20\d{2}-\d{2}-\d{2}$/.test(day) ? day : null;
@@ -51,144 +50,131 @@ function readDayFromUrl() {
 
 function syncDayToUrl(day, today) {
   const url = new URL(window.location.href);
-  if (!day || day === today) {
-    url.searchParams.delete('day');
-  } else {
-    url.searchParams.set('day', day);
-  }
+  if (!day || day === today) url.searchParams.delete('day');
+  else url.searchParams.set('day', day);
   window.history.replaceState(null, '', url.pathname + url.search);
 }
 
-/* ---------- Clock & Schedule ---------- */
+/* ---------- Clock & schedule ---------- */
 function updateClock() {
-  const timing = getScheduleTiming(Date.now(), state.snapshot);
-  $('beijing-clock').textContent = timing.clockText;
+  const now = Date.now();
+  const timing = getScheduleTiming(now, state.snapshot);
+  $('beijing-clock').textContent = timing.clockText.slice(-8);
   $('freeze-countdown').textContent = timing.freezeCountdown;
   $('freeze-target').textContent = timing.freezeTarget;
   $('release-label').textContent = timing.releaseLabel;
   $('release-countdown').textContent = timing.releaseCountdown;
   $('release-target').textContent = timing.releaseTarget;
+  $('daybar').style.setProperty('--t', beijingDayFraction(now).toFixed(4));
 }
 
-/* ---------- Date Controls ---------- */
+/* ---------- Date controls ---------- */
 function updateDateControls(snapshot) {
   const select = $('day-select');
-  const uniqueDays = [...new Set([snapshot.today, ...(snapshot.days || []), snapshot.day])]
+  const days = [...new Set([snapshot.today, ...(snapshot.days || []), snapshot.day])]
     .filter(Boolean)
     .sort((a, b) => b.localeCompare(a));
-
-  const unchanged =
-    uniqueDays.length === state.availableDays.length &&
-    uniqueDays.every((d, i) => d === state.availableDays[i]);
-
+  const unchanged = days.length === state.availableDays.length && days.every((d, i) => d === state.availableDays[i]);
   if (!unchanged) {
-    state.availableDays = uniqueDays;
-    select.replaceChildren(
-      ...uniqueDays.map((d) => {
-        const label = d === snapshot.today ? `${d}（今日）` : d;
-        return new Option(label, d, false, d === snapshot.day);
-      }),
-    );
+    state.availableDays = days;
+    select.replaceChildren(...days.map((d) => new Option(d === snapshot.today ? `${d} 今日` : d, d)));
   }
   select.value = snapshot.day;
-
-  const idx = uniqueDays.indexOf(snapshot.day);
-  $('prev-day').disabled = idx < 0 || idx >= uniqueDays.length - 1;
+  const idx = days.indexOf(snapshot.day);
+  $('prev-day').disabled = idx < 0 || idx >= days.length - 1;
   $('next-day').disabled = idx <= 0;
   $('today-btn').hidden = snapshot.day === snapshot.today;
 }
 
-/* ---------- Sort Header UI ---------- */
+/* ---------- Board ---------- */
 function updateSortIndicators() {
   document.querySelectorAll('.sort-btn').forEach((btn) => {
-    const key = btn.dataset.sort;
-    const isActive = key === state.sortKey;
-    btn.classList.toggle('is-active', isActive);
-    const indicator = btn.querySelector('.sort-indicator');
-    indicator.textContent = isActive ? (state.sortDir === 'asc' ? '▲' : '▼') : '↕';
+    const active = btn.dataset.sort === state.sortKey;
+    btn.classList.toggle('is-active', active);
+    btn.closest('th').setAttribute('aria-sort', active ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none');
+    btn.querySelector('.sort-ind').textContent = active ? (state.sortDir === 'asc' ? '▲' : '▼') : '';
   });
 }
 
-function togglePinGroup(group) {
-  state.pinnedGroup = state.pinnedGroup === group ? null : group;
-  rerenderBoardViews();
-}
-
-function rerenderBoardViews() {
+function rerenderBoard() {
   if (!state.snapshot?.rows?.length) return;
   updateSortIndicators();
-
   const gamesPerGroup = state.snapshot.manifest?.games_per_group || null;
-  renderLeader({ rows: state.snapshot.rows, gamesPerGroup });
-
-  renderStandingsTable({
+  renderPodium({ rows: state.snapshot.rows, gamesPerGroup });
+  renderStandings({
     rows: state.snapshot.rows,
     gamesPerGroup,
     sortKey: state.sortKey,
     sortDir: state.sortDir,
     searchQuery: state.searchQuery,
     pinnedGroup: state.pinnedGroup,
-    onTogglePin: togglePinGroup,
+    onTogglePin: (group) => {
+      state.pinnedGroup = state.pinnedGroup === group ? null : group;
+      savePinnedGroup(state.pinnedGroup);
+      rerenderBoard();
+    },
   });
 }
 
-/* ---------- Main Snapshot Render ---------- */
+function showStatePanel({ iconName, tone, title, desc, retry = false }) {
+  $('state-icon').className = `empty-icon ${tone || ''}`.trim();
+  $('state-icon').replaceChildren(stateIcon(iconName));
+  $('state-title').textContent = title;
+  $('state-desc').textContent = desc;
+  $('state-retry').hidden = !retry;
+  $('state-panel').hidden = false;
+}
+
+function hideBoardData() {
+  $('podium').hidden = true;
+  $('board-toolbar').hidden = true;
+  $('table-wrap').hidden = true;
+  $('table-footnote').hidden = true;
+  $('empty-filter-msg').hidden = true;
+  $('audit').hidden = true;
+}
+
 function renderSnapshot(snapshot) {
   state.snapshot = snapshot;
   state.selectedDay = snapshot.day;
-
   const meta = STATUS_META[snapshot.status] || {
-    label: '状态未知',
-    badgeClass: 'status-neutral',
-    title: '状态未知',
-    desc: '未能识别当前场次状态，请稍后刷新。',
+    label: '状态未知', badgeClass: 'status-neutral', icon: 'alert', tone: '',
+    title: '无法识别当前场次状态', desc: '请稍后刷新页面。',
   };
+  const isToday = snapshot.day === snapshot.today;
 
-  $('status-badge').className = `status-badge ${meta.badgeClass}`;
+  $('status-badge').className = `badge badge-dot badge-lg ${meta.badgeClass}`;
   $('status-text').textContent = meta.label;
-  $('status-sub').textContent = snapshot.day === snapshot.today
-    ? `今日场次 · ${snapshot.day}`
-    : `归档场次 · ${snapshot.day}`;
-
+  $('status-sub').textContent = `${isToday ? '今日场次' : '归档场次'} · ${snapshot.day}`;
   $('config-primary').textContent = `${snapshot.groups} 组 · ${snapshot.rounds} 轮`;
-  $('config-secondary').textContent = `${snapshot.seed_count} 个独立种子 · ${snapshot.aggregation === 'sum' ? '总分相加' : '取最高分'}`;
-
-  $('board-subtitle').textContent = `${snapshot.day} · ${snapshot.groups} 组参赛 · ${snapshot.rounds} 轮 · ${snapshot.seed_count} 种子`;
+  $('config-secondary').textContent = `${snapshot.seed_count} 个种子 · ${snapshot.aggregation === 'sum' ? '总分相加' : '取最高分'}`;
+  $('board-subtitle').textContent = `${snapshot.day} · ${snapshot.groups} 组参赛 · ${snapshot.rounds} 轮 · ${snapshot.seed_count} 个种子`;
 
   updateDateControls(snapshot);
   updateClock();
 
   const hasRows = snapshot.status === 'published' && Array.isArray(snapshot.rows) && snapshot.rows.length > 0;
-  $('summary-inline').hidden = !hasRows;
-  $('table-toolbar').hidden = !hasRows;
-  $('state-panel').hidden = hasRows;
-  $('state-retry').hidden = true;
-  $('audit-grid').hidden = !hasRows;
-
   if (!hasRows) {
-    $('leader-card').hidden = true;
-    $('table-wrap').hidden = true;
-    $('table-footnote').hidden = true;
-    $('empty-filter-msg').hidden = true;
-    $('state-title').textContent = meta.title;
-    $('state-desc').textContent = meta.desc;
+    hideBoardData();
+    showStatePanel({ iconName: meta.icon, tone: meta.tone, title: meta.title, desc: meta.desc || '当前场次没有可展示的成绩。' });
     return;
   }
 
+  $('state-panel').hidden = true;
+  $('board-toolbar').hidden = false;
+  $('audit').hidden = false;
   renderSummaryStats(snapshot.rows, snapshot.manifest);
-  rerenderBoardViews();
+  rerenderBoard();
   renderManifest(snapshot, copyText);
 
-  // Proof section
-  const isSigned = snapshot.verification === 'signed' && Boolean(snapshot.proof);
-  $('proof-signed-body').hidden = !isSigned;
-  $('proof-unsigned-body').hidden = isSigned;
+  const signed = snapshot.verification === 'signed' && Boolean(snapshot.proof);
+  $('proof-signed-body').hidden = !signed;
+  $('proof-unsigned-body').hidden = signed;
   $('verify-result').textContent = '';
   $('verify-result').className = 'verify-result';
-
-  if (isSigned) {
+  if (signed) {
     $('verify-badge').textContent = 'Ed25519 已签名';
-    $('verify-badge').className = 'inline-tag tag-accent';
+    $('verify-badge').className = 'badge badge-ok';
     $('proof-key-id').textContent = snapshot.proof.key_id;
     $('proof-key-id').title = snapshot.proof.key_id;
     $('download-proof-link').href = `/api/proof?day=${encodeURIComponent(snapshot.day)}`;
@@ -196,161 +182,131 @@ function renderSnapshot(snapshot) {
     $('cli-command').textContent = buildCliVerifyCommand(snapshot.day);
   } else {
     $('verify-badge').textContent = '旧版未签名';
-    $('verify-badge').className = 'inline-tag tag-warn';
+    $('verify-badge').className = 'badge badge-warn';
     $('proof-unsigned-text').textContent = snapshot.verification === 'legacy_unsigned'
-      ? '该场次为旧版历史榜单，未附带 Ed25519 签名。按协议不因系统升级回溯补签历史榜。'
-      : '当前场次无可用的签名信封。';
+      ? '该场次为旧版历史榜单，未附带 Ed25519 签名。按协议不因系统升级回溯补签。'
+      : '当前场次没有可用的签名信封。';
   }
 }
 
 function renderFetchError(message) {
-  $('status-badge').className = 'status-badge status-error';
+  $('status-badge').className = 'badge badge-dot badge-lg status-error';
   $('status-text').textContent = '暂不可用';
   $('status-sub').textContent = '数据同步失败';
-  $('leader-card').hidden = true;
-  $('summary-inline').hidden = true;
-  $('table-toolbar').hidden = true;
-  $('table-wrap').hidden = true;
-  $('table-footnote').hidden = true;
-  $('empty-filter-msg').hidden = true;
-  $('audit-grid').hidden = true;
-  $('state-panel').hidden = false;
-  $('state-title').textContent = '暂时无法获取联赛信息';
-  $('state-desc').textContent = message || '网络连接异常或公开服务暂不可用，请稍后重试。';
-  $('state-retry').hidden = false;
+  hideBoardData();
+  showStatePanel({
+    iconName: 'offline',
+    tone: 'is-bad',
+    title: '暂时无法获取联赛信息',
+    desc: message || '网络连接异常或公开服务暂不可用，请稍后重试。',
+    retry: true,
+  });
 }
 
-/* ---------- Data Fetching ---------- */
+/* ---------- Data ---------- */
 async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
   const seq = ++state.requestSeq;
+  const refresh = $('refresh-btn');
+  if (!silent) refresh.classList.add('is-busy');
   try {
     const endpoint = day ? `/api/league?day=${encodeURIComponent(day)}` : '/api/league';
     const res = await fetch(endpoint, { credentials: 'omit' });
     if (!res.ok) {
-      let errMsg = `服务返回状态码 ${res.status}`;
+      let message = `服务返回状态码 ${res.status}`;
       try {
         const body = await res.json();
-        if (body?.error === 'no league for this date') {
-          errMsg = `日期 ${day} 尚无联赛记录。`;
-        } else if (body?.error) {
-          errMsg = `无法加载：${body.error}`;
-        }
+        if (body?.error === 'no league for this date') message = `${day} 没有联赛记录。`;
+        else if (body?.error) message = `无法加载：${body.error}`;
       } catch {
-        // Ignore JSON parse errors on error body.
+        // Non-JSON error body.
       }
-      throw new Error(errMsg);
+      throw new Error(message);
     }
-
     const data = await res.json();
-    if (seq !== state.requestSeq) return;
-
+    if (seq !== state.requestSeq) return false;
     renderSnapshot(data);
-    if (updateUrl) {
-      syncDayToUrl(data.day, data.today);
-    }
+    if (updateUrl) syncDayToUrl(data.day, data.today);
+    return true;
   } catch (err) {
-    if (seq !== state.requestSeq) return;
-    if (!silent || !state.snapshot) {
-      renderFetchError(err.message);
-    }
+    if (seq !== state.requestSeq) return false;
+    if (!silent || !state.snapshot) renderFetchError(err.message);
+    return false;
+  } finally {
+    if (seq === state.requestSeq) refresh.classList.remove('is-busy');
   }
+}
+
+function currentTarget() {
+  return state.snapshot && state.selectedDay !== state.snapshot.today ? state.selectedDay : undefined;
 }
 
 function shouldAutoRefresh() {
+  if (document.hidden) return false;
   if (!state.snapshot) return true;
-  const isFinal = ['published', 'empty', 'expired'].includes(state.snapshot.status);
-  if (state.snapshot.day !== state.snapshot.today && isFinal) {
-    return false;
-  }
-  return !isFinal || state.snapshot.day === state.snapshot.today;
+  // Archived days are final; only the live day changes.
+  return state.snapshot.day === state.snapshot.today;
 }
 
-/* ---------- Event Wiring ---------- */
+/* ---------- Events ---------- */
 function bindEvents() {
-  $('day-select').addEventListener('change', (e) => {
-    loadLeague(e.target.value);
-  });
-
+  $('day-select').addEventListener('change', (e) => loadLeague(e.target.value));
   $('prev-day').addEventListener('click', () => {
     const idx = state.availableDays.indexOf(state.selectedDay);
-    if (idx >= 0 && idx < state.availableDays.length - 1) {
-      loadLeague(state.availableDays[idx + 1]);
-    }
+    if (idx >= 0 && idx < state.availableDays.length - 1) loadLeague(state.availableDays[idx + 1]);
   });
-
   $('next-day').addEventListener('click', () => {
     const idx = state.availableDays.indexOf(state.selectedDay);
-    if (idx > 0) {
-      loadLeague(state.availableDays[idx - 1]);
-    }
+    if (idx > 0) loadLeague(state.availableDays[idx - 1]);
   });
-
-  $('today-btn').addEventListener('click', () => {
-    loadLeague(undefined);
-  });
-
+  $('today-btn').addEventListener('click', () => loadLeague(undefined));
   $('refresh-btn').addEventListener('click', async () => {
-    const target = state.snapshot && state.selectedDay !== state.snapshot.today ? state.selectedDay : undefined;
-    await loadLeague(target);
-    showToast('已刷新联赛数据', 'info');
+    if (await loadLeague(currentTarget())) toast('已刷新联赛数据');
   });
-
-  $('state-retry').addEventListener('click', () => {
-    loadLeague(state.selectedDay || readDayFromUrl() || undefined);
-  });
+  $('state-retry').addEventListener('click', () => loadLeague(state.selectedDay || readDayFromUrl() || undefined));
 
   $('group-search').addEventListener('input', (e) => {
     state.searchQuery = e.target.value;
-    rerenderBoardViews();
+    rerenderBoard();
   });
 
   document.querySelectorAll('.sort-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const key = btn.dataset.sort;
-      if (state.sortKey === key) {
-        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
-      } else {
+      if (state.sortKey === key) state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      else {
         state.sortKey = key;
         state.sortDir = key === 'rank' || key === 'group' ? 'asc' : 'desc';
       }
-      rerenderBoardViews();
+      rerenderBoard();
     });
   });
 
   $('copy-seeds-btn').addEventListener('click', () => {
-    if (state.snapshot?.seeds?.length) {
-      copyText(state.snapshot.seeds.join(', '), '已复制公开随机种子');
-    }
+    if (state.snapshot?.seeds?.length) copyText(state.snapshot.seeds.join(', '), '已复制公开随机种子');
   });
-
   $('copy-keyid-btn').addEventListener('click', () => {
-    if (state.snapshot?.proof?.key_id) {
-      copyText(state.snapshot.proof.key_id, '已复制公钥指纹 key_id');
-    }
+    if (state.snapshot?.proof?.key_id) copyText(state.snapshot.proof.key_id, '已复制公钥指纹');
   });
-
   $('copy-cli-btn').addEventListener('click', () => {
     const cmd = $('cli-command').textContent;
-    if (cmd) copyText(cmd, '已复制 CLI 验签命令');
+    if (cmd) copyText(cmd, '已复制验签命令');
+  });
+  $('run-verify-btn').addEventListener('click', async () => {
+    const out = $('verify-result');
+    out.className = 'verify-result';
+    out.textContent = '正在核验…';
+    try {
+      const res = await verifyProofInBrowser(state.snapshot?.proof, $('pubkey-input').value, state.snapshot?.day);
+      out.className = 'verify-result verify-ok';
+      out.textContent = `✓ 验证通过：${res.day} · ${res.groups} 组 · key ${res.keyId.slice(0, 12)}…`;
+    } catch (err) {
+      out.className = 'verify-result verify-fail';
+      out.textContent = `✕ ${err.message}`;
+    }
   });
 
-  $('run-verify-btn').addEventListener('click', async () => {
-    const resultEl = $('verify-result');
-    resultEl.className = 'verify-result';
-    resultEl.textContent = '正在核验签名…';
-    try {
-      const res = await verifyProofInBrowser(
-        state.snapshot?.proof,
-        $('pubkey-input').value,
-        state.snapshot?.day,
-      );
-      resultEl.className = 'verify-result verify-ok';
-      resultEl.textContent = `✓ 验证通过：${res.day}（${res.groups} 组，key_id ${res.keyId.slice(0, 12)}…）`;
-      showToast('浏览器端 Ed25519 签名验证通过', 'success');
-    } catch (err) {
-      resultEl.className = 'verify-result verify-fail';
-      resultEl.textContent = `✕ ${err.message}`;
-    }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && shouldAutoRefresh()) loadLeague(currentTarget(), { updateUrl: false, silent: true });
   });
 }
 
@@ -358,12 +314,7 @@ function bindEvents() {
 bindEvents();
 updateClock();
 window.setInterval(updateClock, 1000);
-
-const initialDay = readDayFromUrl();
-loadLeague(initialDay || undefined, { updateUrl: false });
-
+loadLeague(readDayFromUrl() || undefined, { updateUrl: false });
 window.setInterval(() => {
-  if (!shouldAutoRefresh()) return;
-  const target = state.snapshot && state.selectedDay !== state.snapshot.today ? state.selectedDay : undefined;
-  loadLeague(target, { updateUrl: false, silent: true });
+  if (shouldAutoRefresh()) loadLeague(currentTarget(), { updateUrl: false, silent: true });
 }, 60_000);

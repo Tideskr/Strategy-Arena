@@ -3,411 +3,283 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Strategy Arena · 每日策略联赛总榜</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <meta name="color-scheme" content="light dark">
+  <title>每日策略联赛总榜 · Strategy Arena</title>
+  <meta name="description" content="重复囚徒困境每日策略联赛：00:00 冻结，隔离沙箱评测，08:00 公布经 Ed25519 签名的完整总榜。">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/js/theme.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Navy top block: navigation + hero share one continuous surface -->
-    <div class="top-block">
-      <header class="topbar">
-        <div class="container topbar-inner">
-          <a class="brand" href="/">
-            <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
-                <path d="M12 12l8-4.5"/>
-                <path d="M12 12v9"/>
-                <path d="M12 12L4 7.5"/>
-              </svg>
-            </span>
-            <span class="brand-title">Strategy Arena</span>
-            <span class="brand-sub">公开总榜</span>
-          </a>
-
-          <div class="topbar-meta">
-            <a class="topbar-guide" href="/help/">参赛指南</a>
-            <div class="clock-inline" title="联赛统一以北京时间（UTC+8）结算">
-              <span class="clock-label">北京时间</span>
-              <time id="beijing-clock" class="num">--:--:--</time>
-            </div>
-            <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题" title="切换主题">
-              <svg class="icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4"/>
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
-              </svg>
-              <svg class="icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <section class="hero" aria-labelledby="page-title">
-        <div class="container hero-grid">
-          <div class="hero-copy">
-            <p class="eyebrow">重复囚徒困境 · 学生自愿内部联赛</p>
-            <h1 id="page-title">每日策略<br class="br-mobile-off">联赛总榜</h1>
-            <p class="hero-desc">
-              每日 <strong>00:00</strong> 冻结策略，<strong>00:01</strong> 起在独立沙箱评测，<strong>08:00</strong> 公布经 Ed25519 签名的完整总榜。
-            </p>
-          </div>
-
-          <!-- Leader spotlight (visible once a signed board is published) -->
-          <aside id="leader-card" class="leader-card" hidden aria-label="当前榜首">
-            <span class="leader-kicker">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5L3 8z"/></svg>
-              当前榜首
-            </span>
-            <div id="leader-group" class="leader-group">第 — 组</div>
-            <div id="leader-score" class="leader-score num">—</div>
-            <div class="leader-foot">
-              <span id="leader-avg" class="num">场均 —</span>
-              <span id="leader-gap" class="num">—</span>
-            </div>
-          </aside>
-        </div>
-
-        <div class="container">
-          <div class="telemetry" aria-label="联赛实时状态">
-            <div class="telemetry-item">
-              <span class="telemetry-label">场次状态</span>
-              <div class="telemetry-value-row">
-                <span id="status-badge" class="status-badge status-neutral" role="status">
-                  <span class="status-dot" aria-hidden="true"></span>
-                  <span id="status-text">加载中…</span>
-                </span>
-              </div>
-              <span id="status-sub" class="telemetry-foot">正在同步公开数据</span>
-            </div>
-
-            <div class="telemetry-item">
-              <span class="telemetry-label">距下次策略冻结</span>
-              <div class="telemetry-value num" id="freeze-countdown">--:--:--</div>
-              <span id="freeze-target" class="telemetry-foot">北京时间次日 00:00</span>
-            </div>
-
-            <div class="telemetry-item">
-              <span class="telemetry-label" id="release-label">下次结果公布</span>
-              <div class="telemetry-value num" id="release-countdown">--:--:--</div>
-              <span id="release-target" class="telemetry-foot">北京时间 08:00 解禁</span>
-            </div>
-
-            <div class="telemetry-item">
-              <span class="telemetry-label">联赛规格</span>
-              <div class="telemetry-value" id="config-primary">—</div>
-              <span id="config-secondary" class="telemetry-foot">等待载入规则参数</span>
-            </div>
-          </div>
-        </div>
-      </section>
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/" aria-label="Strategy Arena 首页">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2.2" fill="currentColor"/><rect x="13.3" y="3.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="3.3" y="13.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13" y="13" width="8.5" height="8.5" rx="2.2" fill="currentColor" opacity=".3"/></svg>
+        <span>Strategy Arena</span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="/" aria-current="page">总榜</a>
+        <a href="/help/">参赛指南</a>
+      </nav>
+      <div class="header-right">
+        <span class="clock" title="联赛统一以北京时间（UTC+8）结算"><span>北京时间</span><time id="beijing-clock">--:--:--</time></span>
+        <button id="theme-toggle" class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="切换浅色或深色主题" title="切换主题">
+          <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+          <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></svg>
+        </button>
+      </div>
     </div>
+  </header>
 
-    <main class="container main-content">
-      <!-- Main Leaderboard Surface (overlaps navy block) -->
-      <section class="board" aria-labelledby="board-heading">
-        <div class="board-head">
-          <div class="board-title">
-            <h2 id="board-heading">总分排行榜</h2>
-            <p id="board-subtitle" class="board-subtitle num">加载中…</p>
+  <main class="container public-main">
+    <section class="intro" aria-labelledby="page-title">
+      <div class="intro-copy">
+        <p class="eyebrow">重复囚徒困境 · 学生自愿内部联赛</p>
+        <h1 id="page-title">每日策略联赛</h1>
+        <p class="lede">每天北京时间 00:00 冻结各组策略，在独立沙箱中循环对战，08:00 公布经 Ed25519 签名的完整总榜。</p>
+      </div>
+
+      <div class="card schedule" aria-label="联赛实时状态">
+        <div class="schedule-head">
+          <span id="status-badge" class="badge badge-dot badge-lg status-neutral" role="status"><span id="status-text">加载中…</span></span>
+          <span id="status-sub" class="muted schedule-sub">正在同步公开数据</span>
+        </div>
+        <div id="daybar" class="daybar" aria-hidden="true">
+          <div class="daybar-track">
+            <span class="daybar-eval"></span>
+            <span class="daybar-fill"></span>
+            <span class="daybar-now"></span>
           </div>
+          <div class="daybar-scale"><span>00:00 冻结</span><span>08:00 公布</span><span>24:00</span></div>
+        </div>
+        <div class="schedule-grid">
+          <div class="stat">
+            <span class="stat-label">距下次策略冻结</span>
+            <span id="freeze-countdown" class="stat-value">--:--:--</span>
+            <span id="freeze-target" class="stat-foot">北京时间次日 00:00</span>
+          </div>
+          <div class="stat">
+            <span id="release-label" class="stat-label">下次结果公布</span>
+            <span id="release-countdown" class="stat-value">--:--:--</span>
+            <span id="release-target" class="stat-foot">北京时间 08:00</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">联赛规格</span>
+            <span id="config-primary" class="stat-value">—</span>
+            <span id="config-secondary" class="stat-foot">等待载入规则参数</span>
+          </div>
+        </div>
+      </div>
+    </section>
 
-          <div class="date-controls" aria-label="联赛日期导航">
-            <div class="date-stepper">
-              <button id="prev-day" class="stepper-btn" type="button" title="上一场次" aria-label="查看前一日榜单" disabled>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
-              </button>
-              <label class="select-wrap">
-                <span class="sr-only">选择联赛日期</span>
-                <select id="day-select" class="num" aria-label="选择联赛日期"></select>
-              </label>
-              <button id="next-day" class="stepper-btn" type="button" title="下一场次" aria-label="查看后一日榜单" disabled>
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
-              </button>
-            </div>
-            <button id="today-btn" class="btn btn-secondary btn-sm" type="button" hidden>回到今日</button>
-            <button id="refresh-btn" class="icon-btn icon-btn-light" type="button" title="立即刷新" aria-label="立即刷新榜单">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
-                <polyline points="21 3 21 9 15 9"/>
-              </svg>
+    <section id="podium" class="podium" aria-label="前三名" hidden></section>
+
+    <section class="card board" aria-labelledby="board-heading">
+      <div class="board-head">
+        <div class="board-title">
+          <h2 id="board-heading">总分排行榜</h2>
+          <p id="board-subtitle" class="card-sub num">加载中…</p>
+        </div>
+        <div class="board-controls" role="group" aria-label="联赛日期">
+          <div class="stepper">
+            <button id="prev-day" class="icon-btn" type="button" aria-label="前一日" title="前一日" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <label class="sr-only" for="day-select">选择联赛日期</label>
+            <select id="day-select" class="input num stepper-select"></select>
+            <button id="next-day" class="icon-btn" type="button" aria-label="后一日" title="后一日" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
             </button>
           </div>
+          <button id="today-btn" class="btn btn-secondary btn-sm" type="button" hidden>回到今日</button>
+          <button id="refresh-btn" class="icon-btn is-bordered" type="button" aria-label="刷新榜单" title="刷新">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+          </button>
         </div>
+      </div>
 
-        <!-- Headline numbers -->
-        <div id="summary-inline" class="stat-row" hidden>
-          <div class="stat">
-            <span class="stat-label">中位场均</span>
-            <strong id="stat-median-avg" class="stat-value num">—</strong>
-          </div>
-          <div class="stat">
-            <span class="stat-label">单组有效场数</span>
-            <strong id="stat-games" class="stat-value num">—</strong>
-          </div>
-          <div class="stat">
-            <span class="stat-label">全联赛总对局</span>
-            <strong id="stat-matches" class="stat-value num">—</strong>
-          </div>
-          <div id="table-toolbar" class="table-toolbar" hidden>
-            <div class="search-field">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-              </svg>
-              <input id="group-search" type="search" placeholder="搜索组名或组号" aria-label="按组名或组号筛选">
-            </div>
-            <span id="filter-count" class="filter-count num"></span>
-          </div>
-        </div>
+      <div id="board-toolbar" class="board-toolbar" hidden>
+        <dl class="board-stats">
+          <div><dt>中位场均</dt><dd id="stat-median-avg" class="num">—</dd></div>
+          <div><dt>单组计分场数</dt><dd id="stat-games" class="num">—</dd></div>
+          <div><dt>全联赛对局</dt><dd id="stat-matches" class="num">—</dd></div>
+        </dl>
+        <label class="input-affix board-search">
+          <span class="sr-only">按组名或组号筛选</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="group-search" class="input" type="search" placeholder="搜索组名或组号" autocomplete="off">
+        </label>
+      </div>
 
-        <!-- State Panel (Loading / Embargo / Delayed / Empty / Error) -->
-        <div id="state-panel" class="state-panel" role="status" aria-live="polite">
-          <div id="state-icon" class="state-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>
-            </svg>
-          </div>
-          <h3 id="state-title" class="state-title">正在获取联赛数据…</h3>
-          <p id="state-desc" class="state-desc">请稍候，正在从公开镜像拉取最新状态。</p>
-          <button id="state-retry" class="btn btn-secondary" type="button" hidden>重新加载</button>
-        </div>
+      <div id="state-panel" class="empty" role="status" aria-live="polite">
+        <div id="state-icon" class="empty-icon is-accent" aria-hidden="true"></div>
+        <h3 id="state-title">正在获取联赛数据…</h3>
+        <p id="state-desc">正在从公开镜像拉取最新状态。</p>
+        <button id="state-retry" class="btn btn-secondary btn-sm" type="button" hidden>重新加载</button>
+      </div>
 
-        <!-- Standings Table -->
-        <div id="table-wrap" class="table-wrap" hidden>
-          <table class="standings-table">
-            <caption class="sr-only">各参赛小组总得分、场均得分与排名变化</caption>
-            <thead>
-              <tr>
-                <th scope="col" class="col-rank">
-                  <button class="sort-btn" type="button" data-sort="rank"><span>排名</span><span class="sort-indicator" aria-hidden="true"></span></button>
-                </th>
-                <th scope="col" class="col-group">
-                  <button class="sort-btn" type="button" data-sort="group"><span>小组</span><span class="sort-indicator" aria-hidden="true"></span></button>
-                </th>
-                <th scope="col" class="col-score is-num">
-                  <button class="sort-btn is-num" type="button" data-sort="score"><span>总得分</span><span class="sort-indicator" aria-hidden="true"></span></button>
-                </th>
-                <th scope="col" class="col-avg is-num hide-sm">
-                  <button class="sort-btn is-num" type="button" data-sort="avg"><span>场均</span><span class="sort-indicator" aria-hidden="true"></span></button>
-                </th>
-                <th scope="col" class="col-bar hide-md">得分分布</th>
-                <th scope="col" class="col-delta is-num">
-                  <button class="sort-btn is-num" type="button" data-sort="delta"><span>较上榜</span><span class="sort-indicator" aria-hidden="true"></span></button>
-                </th>
-              </tr>
-            </thead>
-            <tbody id="standings-body"></tbody>
-          </table>
-        </div>
+      <div id="table-wrap" class="table-wrap" hidden>
+        <table class="table standings">
+          <caption class="sr-only">各参赛小组总得分、场均得分与排名变化</caption>
+          <thead>
+            <tr>
+              <th scope="col" class="col-rank"><button class="sort-btn" type="button" data-sort="rank">排名<span class="sort-ind" aria-hidden="true"></span></button></th>
+              <th scope="col" class="col-group"><button class="sort-btn" type="button" data-sort="group">小组<span class="sort-ind" aria-hidden="true"></span></button></th>
+              <th scope="col" class="r col-score"><button class="sort-btn" type="button" data-sort="score">总得分<span class="sort-ind" aria-hidden="true"></span></button></th>
+              <th scope="col" class="r col-avg"><button class="sort-btn" type="button" data-sort="avg">场均<span class="sort-ind" aria-hidden="true"></span></button></th>
+              <th scope="col" class="col-bar"><span class="th-plain">得分分布</span></th>
+              <th scope="col" class="r col-delta"><button class="sort-btn" type="button" data-sort="delta">较上期<span class="sort-ind" aria-hidden="true"></span></button></th>
+            </tr>
+          </thead>
+          <tbody id="standings-body"></tbody>
+        </table>
+      </div>
+      <p id="empty-filter-msg" class="table-empty" hidden>没有匹配该组名或组号的小组。</p>
+      <div id="table-footnote" class="card-foot board-foot" hidden>
+        <span id="filter-count" class="num"></span>
+        <span class="board-foot-hint">点击小组行可高亮关注 · 分布条以 0 分为轴</span>
+      </div>
+    </section>
 
-        <p id="empty-filter-msg" class="empty-filter-msg" hidden>未找到匹配该组名或组号的小组。</p>
-
-        <div id="table-footnote" class="table-footnote" hidden>
-          <span>点击任意小组行可置顶高亮关注</span>
-          <span class="hide-md">得分分布以 0 分为轴：向右为正，向左为负</span>
-        </div>
-      </section>
-
-      <!-- Collapsible Audit & Proof Drawer (collapsed by default) -->
-      <details id="audit-grid" class="audit-drawer" hidden>
-        <summary class="audit-summary">
-          <div class="audit-summary-left">
-            <span class="audit-seal-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>
-              </svg>
-            </span>
-            <div class="audit-summary-text">
-              <span class="audit-summary-title">可验证性与公开评测清单</span>
-              <span class="audit-summary-meta">
-                <span id="verify-badge" class="inline-tag"></span>
-                <span id="mode-badge" class="inline-tag" hidden></span>
-                <span id="audit-seeds-count" class="muted-note"></span>
-              </span>
-            </div>
-          </div>
-          <span class="audit-toggle-hint">
-            <span class="toggle-label-closed">展开核验详情</span>
-            <span class="toggle-label-open">收起详情</span>
-            <svg class="audit-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    <details id="audit" class="card audit disclosure" hidden>
+      <summary class="audit-summary">
+        <span class="audit-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7.5-3.6 7.5-9.4V5.3L12 2.8 4.5 5.3v6.3C4.5 17.4 12 21 12 21z"/><path d="M8.8 11.8l2.2 2.2 4.3-4.4"/></svg>
+        </span>
+        <span class="audit-summary-text">
+          <span class="audit-title">可验证性与公开评测清单</span>
+          <span class="audit-meta">
+            <span id="verify-badge" class="badge"></span>
+            <span id="mode-badge" class="badge" hidden></span>
+            <span id="audit-seeds-count" class="muted"></span>
           </span>
-        </summary>
+        </span>
+        <span class="audit-toggle muted">
+          <span class="when-closed">展开</span><span class="when-open">收起</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </span>
+      </summary>
 
-        <div class="audit-content">
-          <div class="audit-pane">
-            <div class="pane-head">
-              <h3>公开评测清单</h3>
-              <p class="pane-sub">已脱敏参数随总榜一同签发，不含源码与单场记录</p>
-            </div>
-            <dl id="manifest-list" class="manifest-list"></dl>
-
-            <div id="seeds-section" class="sub-block" hidden>
-              <div class="sub-block-head">
-                <h4>已公开随机种子</h4>
-                <button id="copy-seeds-btn" class="btn btn-ghost btn-xs" type="button">复制种子</button>
-              </div>
-              <div id="seeds-list" class="seed-inline-list mono"></div>
-            </div>
-
-            <div id="digests-section" class="sub-block" hidden>
-              <div class="sub-block-head"><h4>代码与镜像指纹</h4></div>
-              <div id="digests-list" class="digest-rows"></div>
-            </div>
+      <div class="audit-body">
+        <div class="audit-pane">
+          <h3 class="pane-title">公开评测清单</h3>
+          <p class="pane-sub">随总榜一同签发的脱敏参数，不含源码与单场记录。</p>
+          <dl id="manifest-list" class="kv manifest"></dl>
+          <div id="seeds-section" class="sub-block" hidden>
+            <div class="sub-head"><h4>公开随机种子</h4><button id="copy-seeds-btn" class="btn btn-ghost btn-xs" type="button">复制</button></div>
+            <div id="seeds-list" class="seed-list"></div>
           </div>
-
-          <div class="audit-pane audit-pane-proof">
-            <div class="pane-head">
-              <h3>Ed25519 签名证明</h3>
-              <p id="proof-summary" class="pane-sub">独立核验当日总榜与公开清单完整性</p>
-            </div>
-
-            <div id="proof-signed-body" hidden>
-              <div class="digest-rows">
-                <div class="digest-row">
-                  <span class="digest-label">签名算法</span>
-                  <code class="mono">Ed25519 (strategy-arena/v2)</code>
-                </div>
-                <div class="digest-row">
-                  <span class="digest-label">公钥指纹 (key_id)</span>
-                  <div class="copyable-code">
-                    <code id="proof-key-id" class="mono truncate-hash"></code>
-                    <button id="copy-keyid-btn" class="btn btn-ghost btn-xs" type="button">复制</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="action-row">
-                <a id="download-proof-link" class="btn btn-primary btn-sm" href="/api/proof" download>
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
-                  </svg>
-                  <span>下载签名信封 JSON</span>
-                </a>
-                <button id="copy-cli-btn" class="btn btn-secondary btn-sm" type="button">复制 CLI 验签命令</button>
-              </div>
-
-              <div class="cli-box">
-                <div class="cli-box-label">推荐离线独立验证命令（使用独立渠道获取的公钥文件）</div>
-                <pre><code id="cli-command" class="mono"></code></pre>
-              </div>
-
-              <details class="verifier-details">
-                <summary>浏览器端辅助验签（Web Crypto Ed25519）</summary>
-                <div class="verifier-body">
-                  <p class="callout callout-info">
-                    仅在浏览器本地核验签名信封以供快速自检。<strong>严格审计请勿信任网页脚本</strong>，请下载 JSON 后使用离线 CLI 独立验证。
-                  </p>
-                  <label class="field-label" for="pubkey-input">粘贴独立渠道获取的公钥 JSON（或 44 字节 base64url SPKI）</label>
-                  <textarea id="pubkey-input" rows="3" spellcheck="false" placeholder='{"algorithm":"Ed25519","key_id":"...","spki":"..."}'></textarea>
-                  <div class="verifier-actions">
-                    <button id="run-verify-btn" class="btn btn-secondary btn-sm" type="button">立即核验当日签名</button>
-                    <span id="verify-result" class="verify-result" role="status" aria-live="polite"></span>
-                  </div>
-                </div>
-              </details>
-            </div>
-
-            <div id="proof-unsigned-body" class="callout callout-warn" hidden>
-              <p id="proof-unsigned-text">该场次为旧版历史榜单，未附带 Ed25519 签名。</p>
-            </div>
+          <div id="digests-section" class="sub-block" hidden>
+            <div class="sub-head"><h4>代码与镜像指纹</h4></div>
+            <div id="digests-list" class="digest-list"></div>
           </div>
         </div>
-      </details>
 
-      <!-- Rules, Payoff Matrix & Schedule -->
-      <section class="reference-grid" aria-label="规则参考与调度时间线">
-        <article class="panel ref-matrix-card">
-          <div class="section-head">
-            <h2>博弈规则与收益矩阵</h2>
-            <p class="section-sub">每场 25 步重复囚徒困境，按三阶段线性放大收益与惩罚</p>
+        <div class="audit-pane">
+          <h3 class="pane-title">Ed25519 签名证明</h3>
+          <p id="proof-summary" class="pane-sub">独立核验当日总榜与公开清单的完整性。</p>
+          <div id="proof-signed-body" class="stack" hidden>
+            <dl class="kv">
+              <dt>签名协议</dt><dd><code>Ed25519 · strategy-arena/v2</code></dd>
+              <dt>公钥指纹</dt>
+              <dd class="digest-inline"><code id="proof-key-id" class="hash"></code><button id="copy-keyid-btn" class="btn btn-ghost btn-xs" type="button">复制</button></dd>
+            </dl>
+            <div class="row row-wrap">
+              <a id="download-proof-link" class="btn btn-primary btn-sm" href="/api/proof" download>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+                下载签名信封
+              </a>
+              <button id="copy-cli-btn" class="btn btn-secondary btn-sm" type="button">复制验签命令</button>
+            </div>
+            <div class="cli">
+              <span class="cli-label">离线验证（公钥须从独立渠道获取）</span>
+              <pre><code id="cli-command"></code></pre>
+            </div>
+            <details class="disclosure verifier">
+              <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>浏览器端辅助验签</summary>
+              <div class="stack verifier-body">
+                <p class="callout callout-info">仅供快速自检。严格审计请勿信任网页脚本，请下载 JSON 后用离线 CLI 验证。</p>
+                <div class="field">
+                  <label class="label" for="pubkey-input">公钥 JSON 或 44 字节 base64url SPKI</label>
+                  <textarea id="pubkey-input" class="input mono" rows="3" spellcheck="false" placeholder='{"algorithm":"Ed25519","key_id":"…","spki":"…"}'></textarea>
+                </div>
+                <div class="row row-wrap">
+                  <button id="run-verify-btn" class="btn btn-secondary btn-sm" type="button">核验当日签名</button>
+                  <span id="verify-result" class="verify-result" role="status" aria-live="polite"></span>
+                </div>
+              </div>
+            </details>
           </div>
+          <div id="proof-unsigned-body" class="callout callout-warn" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            <p id="proof-unsigned-text">该场次为旧版历史榜单，未附带 Ed25519 签名。</p>
+          </div>
+        </div>
+      </div>
+    </details>
 
-          <div class="matrix-wrap">
-            <table class="matrix-table">
+    <section class="ref-grid" aria-label="规则参考">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">博弈规则与收益矩阵</h2>
+            <p class="card-sub">每场 25 步重复囚徒困境，收益与惩罚分三段线性放大。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="table-wrap matrix-wrap">
+            <table class="table matrix">
               <thead>
                 <tr>
                   <th scope="col">阶段</th>
-                  <th scope="col" class="is-num">诱惑 T<span class="th-sub">背叛 / 合作</span></th>
-                  <th scope="col" class="is-num">受损 S<span class="th-sub">合作 / 背叛</span></th>
-                  <th scope="col" class="is-num">奖励 R<span class="th-sub">双方合作</span></th>
-                  <th scope="col" class="is-num">惩罚 P<span class="th-sub">双方背叛</span></th>
+                  <th scope="col" class="r">诱惑 T<span class="th-sub">我背叛 · 对方合作</span></th>
+                  <th scope="col" class="r">受损 S<span class="th-sub">我合作 · 对方背叛</span></th>
+                  <th scope="col" class="r">奖励 R<span class="th-sub">双方合作</span></th>
+                  <th scope="col" class="r">惩罚 P<span class="th-sub">双方背叛</span></th>
                 </tr>
               </thead>
               <tbody>
-                <tr><td>前段 <span class="stage-steps num">1–10 步</span></td><td class="num is-num">+4</td><td class="num is-num num-neg">-6</td><td class="num is-num">+2</td><td class="num is-num num-neg">-1</td></tr>
-                <tr><td>中段 <span class="stage-steps num">11–20 步</span></td><td class="num is-num">+5</td><td class="num is-num num-neg">-7</td><td class="num is-num">+3</td><td class="num is-num num-neg">-2</td></tr>
-                <tr><td>尾段 <span class="stage-steps num">21–25 步</span></td><td class="num is-num">+6</td><td class="num is-num num-neg">-8</td><td class="num is-num">+4</td><td class="num is-num num-neg">-3</td></tr>
+                <tr><td>前段 <span class="muted num">1–10 步</span></td><td class="r num">+4</td><td class="r num tone-neg">−6</td><td class="r num">+2</td><td class="r num tone-neg">−1</td></tr>
+                <tr><td>中段 <span class="muted num">11–20 步</span></td><td class="r num">+5</td><td class="r num tone-neg">−7</td><td class="r num">+3</td><td class="r num tone-neg">−2</td></tr>
+                <tr><td>尾段 <span class="muted num">21–25 步</span></td><td class="r num">+6</td><td class="r num tone-neg">−8</td><td class="r num">+4</td><td class="r num tone-neg">−3</td></tr>
               </tbody>
             </table>
           </div>
-
-          <div class="benchmark-strip">
-            <div class="benchmark-item"><span class="benchmark-label">双方全程合作</span><strong class="num">+70</strong></div>
-            <div class="benchmark-item"><span class="benchmark-label">双方全程背叛</span><strong class="num num-neg">-45</strong></div>
-            <div class="benchmark-item"><span class="benchmark-label">单方全程背叛</span><strong class="num">+120</strong></div>
+          <div class="benchmarks">
+            <div class="stat"><span class="stat-label">双方全程合作</span><span class="stat-value">+70</span></div>
+            <div class="stat"><span class="stat-label">双方全程背叛</span><span class="stat-value tone-neg">−45</span></div>
+            <div class="stat"><span class="stat-label">单方全程背叛</span><span class="stat-value">+120</span></div>
           </div>
-
-          <p class="fine-print">
-            默认配置：8 轮两两对抗、5 个独立随机种子、20% 历史遮蔽率、单步超时 500 ms；单种子内累计 3 次错误后，剩余步骤默认合作。并列采用 1、2、2、4 竞赛排名。
-          </p>
-        </article>
-
-        <article class="panel ref-timeline-card">
-          <div class="section-head">
-            <h2>每日调度时间线</h2>
-            <p class="section-sub">公开站与可信托管服务物理分离，最小化公开数据</p>
-          </div>
-
-          <ol class="timeline">
-            <li>
-              <span class="timeline-node" aria-hidden="true"></span>
-              <div class="timeline-body">
-                <div class="timeline-head"><span class="timeline-time num">00:00</span><strong>名单与版本冻结</strong></div>
-                <p>锁定北京时间 00:00 前通过验证的最新有效策略；无更新则沿用上日版，失败提交不覆盖旧版。</p>
-              </div>
-            </li>
-            <li>
-              <span class="timeline-node" aria-hidden="true"></span>
-              <div class="timeline-body">
-                <div class="timeline-head"><span class="timeline-time num">00:01</span><strong>独立沙箱隔离评测</strong></div>
-                <p>每组每种子在独立 runsc 容器中运行。08:00 前公开站仅同步非敏感状态，绝不提前泄露成绩。</p>
-              </div>
-            </li>
-            <li>
-              <span class="timeline-node" aria-hidden="true"></span>
-              <div class="timeline-body">
-                <div class="timeline-head"><span class="timeline-time num">08:00</span><strong>签名发布完整总榜</strong></div>
-                <p>全部种子完成且验签通过后发布总榜与公开清单；未就绪则显示延迟，绝不公布残缺榜单。</p>
-              </div>
-            </li>
-          </ol>
-        </article>
-      </section>
-
-      <aside class="editorial-note" aria-label="隐私边界与免责声明">
-        <p>
-          <strong>隐私边界与定位：</strong>榜单展示小组总分及公开组名。源码、邀请码和小组访问令牌仅在小组控制台使用；单场交手记录、行动序列及逐种子小分不对外公开。参赛小组请通过独立渠道向托管方核验提交网址。本平台独立于课程正式评测，不作为任何官方成绩依据。
-        </p>
-      </aside>
-    </main>
-
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <div class="footer-links">
-          <a href="https://github.com/Tideskr/Strategy-Arena" target="_blank" rel="noopener noreferrer">GitHub 源代码</a>
-          <span class="dot-sep" aria-hidden="true">·</span>
-          <span>Strategy Arena · 独立学生内部评测</span>
         </div>
-        <div class="footer-note">所有联赛日期与时间均以北京时间（UTC+8）为准</div>
-      </div>
-    </footer>
-  </div>
+      </article>
 
-  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">每日流程</h2>
+            <p class="card-sub">公开站与可信托管服务物理分离，只同步最少的公开数据。</p>
+          </div>
+        </div>
+        <div class="card-body">
+          <ol class="flow">
+            <li><span class="flow-time num">00:00</span><div><strong>名单与版本冻结</strong><p>锁定 00:00 前最后一次通过验证的策略；无更新则沿用上一版，失败的提交不会覆盖旧版。</p></div></li>
+            <li><span class="flow-time num">00:01</span><div><strong>隔离沙箱评测</strong><p>每组每个种子在独立 runsc 容器中运行。08:00 前只同步状态，不提前泄露成绩。</p></div></li>
+            <li><span class="flow-time num">08:00</span><div><strong>签名发布完整总榜</strong><p>全部种子完成且验签通过后发布；未就绪则显示延迟，绝不公布残缺榜单。</p></div></li>
+          </ol>
+          <p class="fine-print">默认 8 轮循环赛、5 个独立种子、20% 历史遮蔽、单步超时 500 ms；单个种子内累计 3 次错误后剩余步骤默认合作。并列采用 1、2、2、4 竞赛排名。</p>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>本站只展示小组总分与公开组名，不接收源码、邀请码或访问令牌，也不公开单场记录与逐种子小分。本平台独立于课程正式评测，不作为任何官方成绩依据。</p>
+      <p class="footer-links"><a href="https://github.com/Tideskr/Strategy-Arena" target="_blank" rel="noopener noreferrer">GitHub</a><span aria-hidden="true">/</span><span>时间均为北京时间（UTC+8）</span></p>
+    </div>
+  </footer>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 </body>
 </html>

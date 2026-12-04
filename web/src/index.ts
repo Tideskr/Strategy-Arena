@@ -8,13 +8,20 @@ type Manifest = {rules_version:string;evaluator_sha256:string;sandbox_sha256:str
 type Status = 'running'|'waiting'|'delayed'|'published'|'empty'|'expired';
 type Snapshot = {day:string;status:Status;groups:number;rounds:number;seed_count:number;aggregation:'sum'|'best';rows?:Row[];seeds?:number[];manifest?:Manifest;proof?:Proof};
 
-const fixedHeaders = {
+const apiHeaders = {
+  'content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'x-content-type-options':'nosniff',
   'referrer-policy':'no-referrer',
   'cache-control':'no-store',
 };
+const pageHeaders = {
+  'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'x-content-type-options':'nosniff',
+  'referrer-policy':'no-referrer',
+};
+const isStaticAsset=(pathname:string)=>/\.(?:css|js|svg)$/i.test(pathname);
 const statuses = new Set<string>(['running','waiting','delayed','published','empty','expired']);
-const json=(x:unknown,status=200)=>Response.json(x,{status,headers:fixedHeaders});
+const json=(x:unknown,status=200)=>Response.json(x,{status,headers:apiHeaders});
 const invalid=()=>json({error:'invalid request'},400);
 const int=(n:unknown,min:number,max:number):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=min&&n<=max;
 const validDay=(s:unknown):s is string=> typeof s==='string' && /^20\d{2}-\d{2}-\d{2}$/.test(s)
@@ -165,7 +172,8 @@ export default {
       if(req.method!=='GET'&&req.method!=='HEAD') return json({error:'method not allowed'},405);
       const r=await env.ASSETS.fetch(req);
       const headers=new Headers(r.headers);
-      for(const [k,v] of Object.entries(fixedHeaders)) headers.set(k,v);
+      for(const [k,v] of Object.entries(pageHeaders)) headers.set(k,v);
+      headers.set('cache-control',r.ok&&isStaticAsset(u.pathname)?'public, max-age=300, must-revalidate':'no-cache');
       return new Response(r.body,{status:r.status,headers});
     }
     if (u.pathname==='/api/import'&&req.method==='POST') {
@@ -195,12 +203,14 @@ export default {
       const snapshot=visible(decoded??fallback(day),at);
       if(u.pathname==='/api/proof') {
         if(!snapshot.proof)return json({error:'no signed publication'},404);
-        return Response.json(snapshot.proof,{headers:{...fixedHeaders,'content-disposition':`attachment; filename="arena-${day}.json"`}});
+        return Response.json(snapshot.proof,{headers:{...apiHeaders,'content-disposition':`attachment; filename="arena-${day}.json"`}});
       }
       const d=await env.DB.prepare('SELECT day FROM league WHERE final=1 AND day<=? ORDER BY day DESC LIMIT 90')
         .bind(today).all<{day:string}>();
-      const prior=await env.DB.prepare("SELECT body FROM league WHERE final=1 AND day<? AND json_extract(body,'$.status')='published' ORDER BY day DESC LIMIT 1")
-        .bind(day).first<string>('body');
+      const prior=snapshot.status==='published'&&snapshot.rows?.length
+        ? await env.DB.prepare("SELECT body FROM league WHERE final=1 AND day<? AND json_extract(body,'$.status')='published' ORDER BY day DESC LIMIT 1")
+            .bind(day).first<string>('body')
+        : null;
       const old=prior ? new Map((JSON.parse(prior) as Snapshot).rows?.map(v=>[v.group,v.rank])) : new Map<number,number>();
       return json({...snapshot,
         verification:snapshot.proof?'signed':snapshot.status==='published'?'legacy_unsigned':null,

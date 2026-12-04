@@ -75,3 +75,42 @@ test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifes
     manifest:{...payload.manifest,games_per_group:368,total_matches:8648}};
   a.deepEqual((await verifySigned(seal(full),release,pin)).rows,full.rows);
 });
+
+test('worker sets strict CSP, caches static assets briefly, keeps API no-store, and skips prior query when unpublished',async()=>{
+  const worker=(await import('../src/index.ts')).default;
+  const sqlSeen=[];
+  const env={
+    ASSETS:{
+      async fetch(req){
+        const path=new URL(req.url).pathname;
+        return new Response('ok',{status:path==='/missing.css'?404:200});
+      }
+    },
+    DB:{
+      prepare(sql){
+        sqlSeen.push(sql);
+        return {
+          bind(){
+            return {
+              async first(){ return null; },
+              async all(){ return {results:[]}; },
+            };
+          }
+        };
+      }
+    }
+  };
+  const cssRes=await worker.fetch(new Request('https://arena.skr.moe/styles.css'),env);
+  a.equal(cssRes.headers.get('cache-control'),'public, max-age=300, must-revalidate');
+  a.match(cssRes.headers.get('content-security-policy'),/default-src 'none'.*script-src 'self'.*img-src 'self'/);
+
+  const htmlRes=await worker.fetch(new Request('https://arena.skr.moe/'),env);
+  a.equal(htmlRes.headers.get('cache-control'),'no-cache');
+
+  const missRes=await worker.fetch(new Request('https://arena.skr.moe/missing.css'),env);
+  a.equal(missRes.headers.get('cache-control'),'no-cache');
+
+  const apiRes=await worker.fetch(new Request('https://arena.skr.moe/api/league'),env);
+  a.equal(apiRes.headers.get('cache-control'),'no-store');
+  a.equal(sqlSeen.some(s=>s.includes('json_extract')),false);
+});

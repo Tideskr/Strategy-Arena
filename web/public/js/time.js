@@ -29,6 +29,11 @@ export function formatBeijingNow(ms = Date.now()) {
   return clockFormatter.format(ms);
 }
 
+/** Fraction (0–1) of the current Beijing calendar day that has elapsed. */
+export function beijingDayFraction(ms = Date.now()) {
+  return (((ms + OFFSET_MS) % DAY_MS) + DAY_MS) % DAY_MS / DAY_MS;
+}
+
 export function formatDuration(ms) {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
   const hours = Math.floor(totalSec / 3600);

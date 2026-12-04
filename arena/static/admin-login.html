@@ -3,48 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
   <title>管理员登录 · Strategy Arena</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700;800&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/submit/console.css">
-  <script type="module" src="/js/theme.js"></script>
 </head>
-<body>
-  <div class="app-shell">
-    <div class="top-block">
-      <header class="topbar">
-        <div class="container topbar-inner">
-          <a class="brand" href="/">
-            <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-                <path d="M9 12l2 2 4-4"/>
-              </svg>
-            </span>
-            <span class="brand-title">Strategy Arena</span>
-          </a>
-          <button id="theme-toggle" class="btn btn-ghost btn-sm" type="button">切换主题</button>
-        </div>
-      </header>
-      <div class="container hero admin-hero">
-        <h1>管理员后台</h1>
-      </div>
+<body class="page-admin">
+  <header class="site-header">
+    <div class="container">
+      <a class="brand" href="/" aria-label="返回公开总榜">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2.2" fill="currentColor"/><rect x="13.3" y="3.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="3.3" y="13.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13" y="13" width="8.5" height="8.5" rx="2.2" fill="currentColor" opacity=".3"/></svg>
+        <span>Strategy Arena</span>
+        <span class="brand-tag">管理后台</span>
+      </a>
     </div>
-    <main class="container admin-main">
-      <section class="panel admin-card admin-login" aria-labelledby="login-heading">
-        <div class="card-head">
-          <div>
-            <h2 id="login-heading">选择登录方式</h2>
-            <p class="section-sub">使用 Cloudflare 管理员账号，或使用后台专用密码。</p>
-          </div>
-        </div>
-        <div class="admin-actions">
-          <a class="btn btn-primary" href="./access/">Cloudflare 验证</a>
-          <a class="btn btn-secondary" href="./password/">密码登录</a>
-        </div>
-      </section>
-    </main>
-  </div>
+  </header>
+
+  <main class="container admin-login">
+    <section class="card login-card" aria-labelledby="login-heading">
+      <div class="login-head">
+        <p class="eyebrow">管理员后台</p>
+        <h1 id="login-heading">选择登录方式</h1>
+        <p class="muted">仅限托管方使用。两种方式进入的是同一个后台。</p>
+      </div>
+      <div class="login-options">
+        <a class="login-option" href="./access/">
+          <span class="opt-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7.5-3.6 7.5-9.4V5.3L12 2.8 4.5 5.3v6.3C4.5 17.4 12 21 12 21z"/><path d="M8.8 11.8l2.2 2.2 4.3-4.4"/></svg>
+          </span>
+          <span><strong>Cloudflare Access</strong><span>用托管方账号单点登录（推荐）</span></span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </a>
+        <a class="login-option" href="./password/">
+          <span class="opt-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>
+          </span>
+          <span><strong>后台密码</strong><span>Access 不可用时的备用入口</span></span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </a>
+      </div>
+    </section>
+  </main>
 </body>
 </html>
