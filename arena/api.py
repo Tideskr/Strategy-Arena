@@ -96,15 +96,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.response(200,(STATIC/name).read_bytes(),kind+'; charset=utf-8')
             if path=='/admin/workspace/api/overview':
                 return self.response(200,self.server.store.admin_overview())
-        elif path=='/admin/workspace/api/invite':
+        elif path in ('/admin/workspace/api/invite','/admin/workspace/api/invite-batch'):
             if self.headers.get('Origin')!=admin.origin:
                 raise HTTPError(403,'请求来源无效')
             body=json.loads(self.body(4096,'application/json'))
-            if (not isinstance(body,dict) or set(body)!={'group','reissue'} or
-                    type(body['group']) is not int or type(body['reissue']) is not bool):
+            if not isinstance(body,dict):
                 raise ValueError()
-            group=body['group']
             try:
+                if path.endswith('/invite-batch'):
+                    if set(body)!={'first','count'} or type(body['first']) is not int or type(body['count']) is not int:
+                        raise ValueError('请填写有效的起始组号和数量')
+                    invites=self.server.store.invite_batch(body['first'],body['count'],actor=actor)
+                    return self.response(201,{'invites':invites})
+                if set(body)!={'group','reissue'} or type(body['group']) is not int or type(body['reissue']) is not bool:
+                    raise ValueError('请填写有效的组号')
+                group=body['group']
                 invite=self.server.store.invite(group,actor=actor,reissue=body['reissue'])
             except InviteConflict as error:
                 raise HTTPError(409,str(error)) from None

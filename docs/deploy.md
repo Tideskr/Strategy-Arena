@@ -79,7 +79,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
    - `arena.skr.moe` 的网关将 `/submit` 重定向到 `/submit/`，并将 `/submit/` 下的请求去掉该前缀后转发至回环地址 `127.0.0.1:8788`。CLI 可直接使用 `https://arena.skr.moe/submit`。
 3. **日常运维与检查点恢复**：
    - 发放邀请：`python -m arena.scheduler invite <group>`；查询进度：`python -m arena.scheduler status`；配置未来联赛参数：`python -m arena.scheduler configure deploy/league.example.json`。
-   - [管理员后台](https://arena.skr.moe/admin/) 可签发和重新签发邀请、查看小组与评测进度，以及对照今日与下次冻结的赛制。邀请码只在签发结果中显示，签发记录保存时间、操作者和组号。
+   - [管理员后台](https://arena.skr.moe/admin/) 可签发和重新签发邀请、查看小组与评测进度，以及对照今日与下次冻结的赛制。批量签发使用起始组号和数量，一次为连续的新组号签发。待激活邀请码和已激活的小组访问令牌各为对应小组保留一个名额。邀请码只在签发结果中显示，签发记录保存时间、操作者和组号。
    - 默认检查点间隔 `ARENA_CHECKPOINT_MATCHES=16`（可调 `1–128`）；强杀恢复最多重放 15 场已完成对局加 1 场进行中对局，不重打已记账种子。
 4. **保守容量基线**：
    - 建议先以 `ARENA_PARALLEL=1`、`ARENA_MAX_LIVE_GUESTS=52` 启动；需降载时**优先降低并行种子数，再考虑降低来宾缓存上限**（洗牌赛程下过低的缓存上限会剧增冷启动次数）。详见 [docs/performance.md](performance.md)。
