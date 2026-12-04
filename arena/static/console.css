@@ -301,11 +301,11 @@ select.input { padding-right: 32px; appearance: none; background-image: linear-g
 .seg.seg-block > button { flex: 1; height: 32px; }
 
 /* ---------- Tables ---------- */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; min-width: 0; }
 .table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
 .table th {
   padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2);
-  text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-3); white-space: nowrap;
+  text-align: left; vertical-align: middle; font-size: 12px; font-weight: 600; color: var(--ink-3); white-space: nowrap;
 }
 .table td { padding: 11px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .table tbody tr:last-child td { border-bottom: 0; }
@@ -471,7 +471,7 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
 .auth-clock time { color: var(--ink); font-weight: 600; }
 
 /* ---------- Workspace ---------- */
-.workspace { display: grid; gap: 20px; animation: arena-fade-in 0.25s ease-out; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; animation: arena-fade-in 0.25s ease-out; }
 .token-banner { display: grid; gap: 16px; padding: 20px; border-color: var(--warn-line); background: linear-gradient(0deg, var(--warn-soft), var(--warn-soft)), var(--surface); }
 .token-banner-head { display: flex; gap: 14px; align-items: flex-start; }
 .token-banner h2 { font-size: 16px; }
@@ -535,6 +535,7 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
 
 /* Versions */
 .versions-wrap { margin-top: 14px; border-top: 1px solid var(--line); }
+.versions-table { min-width: 520px; }
 .versions-table td { padding-top: 10px; padding-bottom: 10px; }
 .versions-table tr.is-current { background: var(--accent-soft); }
 .versions-table tr.is-current td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
@@ -576,7 +577,7 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
 
 .page-admin .site-header { box-shadow: inset 0 2px 0 var(--warn); }
 .page-admin .brand-tag { color: var(--warn); font-weight: 600; }
-.admin-main { padding-top: 28px; display: grid; gap: 20px; }
+.admin-main { padding-top: 28px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .admin-title { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .admin-title h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.025em; }
 .admin-title p { margin-top: 4px; font-size: 13.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -615,6 +616,7 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
 .teams-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 20px; border-top: 1px solid var(--line); margin-top: 14px; }
 .teams-toolbar .input-affix { flex: 1 1 200px; max-width: 280px; }
 .teams-toolbar .input { height: 32px; }
+.teams-table { min-width: 620px; }
 .teams-table td { padding-top: 9px; padding-bottom: 9px; }
 .teams-table .team-no { font-weight: 650; font-variant-numeric: tabular-nums; }
 .teams-table .team-name { color: var(--ink); }
@@ -674,11 +676,11 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .kpi:nth-child(4) { border-left: 0; }
   .kpi:nth-child(n + 4) { border-top: 1px solid var(--line); }
-  .admin-grid { grid-template-columns: 1fr; }
+  .admin-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
-  .auth { grid-template-columns: 1fr; gap: 20px; margin-top: 0; }
-  .ws-grid { grid-template-columns: 1fr; }
+  .auth { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 0; }
+  .ws-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .page-console .nav, .page-admin .nav, .page-admin .header-right > .btn { display: none; }
@@ -694,7 +696,6 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
   .pipe-cell .stat-value { font-size: 22px; }
   .pipe-cell + .pipe-flow + .pipe-cell { border-left: 1px solid var(--line); }
   .pipe-status, .pipe-errors { grid-column: span 2; }
-  .versions-table .col-hash, .versions-table td:nth-child(3) { display: none; }
   .event-item { padding: 10px 16px; }
   .ref-summary { padding: 14px 16px; }
   .ref-body { padding: 0 16px 16px; }
@@ -708,7 +709,6 @@ dialog.dialog::backdrop { background: rgba(9, 11, 15, 0.5); -webkit-backdrop-fil
   .kpi .stat-value { font-size: 22px; }
   .teams-toolbar { padding: 12px 16px; }
   .teams-toolbar .input-affix { max-width: none; }
-  .teams-table .col-invite, .teams-table td:nth-child(4) { display: none; }
   .attention-head, .attention-list li, .runs-list li, .runs-today, .audit-list li { padding-left: 16px; padding-right: 16px; }
   .invite-form .two { grid-template-columns: 1fr; }
   .invite-item { grid-template-columns: 1fr auto; }

@@ -189,6 +189,7 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
   const refHeader = document.getElementById('col-ref');
   const showRef = Boolean(refGames && rows.some((r) => typeof r.ref_score === 'number'));
   if (refHeader) refHeader.hidden = !showRef;
+  tbody.closest('table')?.classList.toggle('has-ref', showRef);
 
   const query = searchQuery.trim().toLowerCase();
   const filtered = query

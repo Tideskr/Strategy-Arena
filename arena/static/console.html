@@ -89,7 +89,7 @@
           <li><span class="num">00:00</span><div><strong>每日冻结</strong><p>北京时间 00:00 前最后一次通过验证的版本参加当日评测，之后的提交顺延到次日。</p></div></li>
           <li><span class="num">422</span><div><strong>失败不覆盖</strong><p>没通过语法或白名单检查时，现有版本和今日冻结版本都不受影响。</p></div></li>
           <li><span class="num">.py</span><div><strong>单文件规范</strong><p>UTF-8 编码的单个 Python 文件，不超过 32 KiB（32,768 字节）。</p></div></li>
-          <li><span class="num">CLI</span><div><strong>命令行提交</strong><p>也可以在本机运行 <code class="inline">python -m arena.client &lt;控制台网址&gt; submit strategy.py</code>。</p></div></li>
+          <li><span class="num">CLI</span><div><strong>命令行提交</strong><p>从 <a href="https://github.com/Tideskr/Strategy-Arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>克隆后，在根目录运行 <code class="inline">python -m arena.client &lt;控制台网址&gt; submit strategy.py</code>；也可只下载单文件 <a href="https://github.com/Tideskr/Strategy-Arena/blob/main/arena/client.py" target="_blank" rel="noopener noreferrer"><code class="inline">arena/client.py</code></a>（仅依赖 Python 标准库），运行 <code class="inline">python client.py &lt;控制台网址&gt; submit strategy.py</code>。</p></div></li>
         </ol>
         <p class="auth-clock">当前北京时间 <time id="auth-beijing-clock" class="num">--:--:--</time></p>
       </aside>

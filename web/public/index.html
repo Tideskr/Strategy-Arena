@@ -140,6 +140,7 @@
       <p id="empty-filter-msg" class="table-empty" hidden>没有匹配该组名或组号的小组。</p>
       <div id="table-footnote" class="card-foot board-foot" hidden>
         <span id="filter-count" class="num"></span>
+        <span class="board-foot-scroll">左右滑动查看完整表格</span>
         <span class="board-foot-hint">点击小组行可高亮关注 · 分布条以 0 分为轴</span>
       </div>
     </section>
@@ -195,7 +196,7 @@
               <button id="copy-cli-btn" class="btn btn-secondary btn-sm" type="button">复制验签命令</button>
             </div>
             <div class="cli">
-              <span class="cli-label">离线验证（公钥须从独立渠道获取）</span>
+              <span class="cli-label">离线验证（在 <a href="https://github.com/Tideskr/Strategy-Arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>根目录执行，公钥须从独立渠道获取）</span>
               <pre><code id="cli-command"></code></pre>
             </div>
             <details class="disclosure verifier">
