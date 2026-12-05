@@ -210,7 +210,7 @@ class ControlAndWork(unittest.TestCase):
     def test_evaluate_aggregates_ref_errors_and_warns_on_reference_failure(self):
         cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[7],'reference':{'name':'tft'}})
         m=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
-        def fail_ref(_pool,pid,args,seed):
+        def fail_ref(pid,args,seed):
             if pid==20000:
                 return 'c','timeout'
             return 'c',None
