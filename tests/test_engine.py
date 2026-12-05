@@ -88,6 +88,46 @@ class Engine(unittest.TestCase):
         self.assertEqual(set(with_ref['ref_opp_scores']),{1,2})
         resumed=run([1,2,10000,20000],fn,99,cfg,saved[0],ref_id=20000)
         self.assertEqual(with_ref,resumed)
+    def test_reference_exhibition_has_no_group_order_bias(self):
+        cfg=config_of({'rounds':3,'mask':0.0,'schedule':'shuffle','history':'immediate','reference':{'name':'tft'}})
+        groups=list(range(1,31))
+        seen_hist_counts={r:{} for r in range(3)}
+        seen_orders={r:[] for r in range(3)}
+        def fn_identical(i,a,s):
+            rnd,step,my,_,opp,_,__,opp_self,opp_vs=a
+            if opp==20000 and step==0:
+                seen_orders[rnd].append(my)
+                seen_hist_counts[rnd][my]=sum(1 for row in opp_self if row[0]!='m')
+            if i==20000:
+                return ('b' if a[5] and a[5][-1]=='b' else 'c'),None
+            # History-sensitive strategy: defects only when opponent has visible history.
+            has_hist=any(row[0]!='m' for row in opp_self)
+            return ('b' if has_hist else 'c'),None
+        res=run([*groups,20000],fn_identical,123,cfg,ref_id=20000)
+        # Every student sees identical reference history length within each round (0 in r0, 20 in r1/r2).
+        self.assertEqual(set(seen_hist_counts[0].values()),{0})
+        self.assertEqual(set(seen_hist_counts[1].values()),{20})
+        self.assertEqual(set(seen_hist_counts[2].values()),{20})
+        # Execution order is shuffled per round rather than fixed ascending group order.
+        self.assertNotEqual(seen_orders[0],groups)
+        self.assertNotEqual(seen_orders[0],seen_orders[1])
+        # Identical strategies receive identical scores regardless of group number.
+        self.assertEqual(len(set(res['ref_scores'].values())),1)
+        self.assertEqual(len(set(res['ref_opp_scores'].values())),1)
+        # Heterogeneous groups (low=AllD, high=AllC): rolling 20-match ref_hist window in round 1
+        # must sample both low and high groups instead of only the last 20 ascending group numbers.
+        r1_ref_opp_defects=[]
+        def fn_hetero(i,a,s):
+            rnd,step,my,_,opp,_,__,opp_self,opp_vs=a
+            if opp==20000 and rnd==1 and step==0 and my==1:
+                r1_ref_opp_defects.extend(1 if row[0]=='b' else 0 for row in opp_vs if row[0]!='m')
+            if i==20000:
+                return 'c',None
+            return ('b' if my<=15 else 'c'),None
+        run([*groups,20000],fn_hetero,456,cfg,ref_id=20000)
+        self.assertEqual(len(r1_ref_opp_defects),20)
+        self.assertGreater(sum(r1_ref_opp_defects),0)
+        self.assertLess(sum(r1_ref_opp_defects),20)
     def test_bayes_lite_example_passes_policy(self):
         from pathlib import Path
         src=(Path(__file__).resolve().parents[1]/'examples'/'bayes_lite.py').read_text(encoding='utf-8')

@@ -159,17 +159,25 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
         if ref_id is not None:
             # Isolated exhibition matches against the non-scoring strong reference.
             # Main-league scores, errors, histories, and RNG streams remain untouched.
-            for p in students:
+            # Snapshot ref_hist once per round so every student faces the exact same
+            # reference history within the round (no intra-round order advantage), and
+            # shuffle match order per round under schedule='shuffle' so the rolling
+            # 20-match ref_hist window is an unbiased sample across group numbers.
+            ref_order = list(students)
+            if config['schedule'] == 'shuffle':
+                random.Random(derive(seed, 'ref_schedule', rnd)).shuffle(ref_order)
+            ref_view_hist = tuple(ref_hist)
+            for p in ref_order:
                 moves = {p: (), ref_id: ()}
                 match_errors = {p: dict(ref_errors[p]), ref_id: dict(ref_errors[ref_id])}
                 score_p = score_ref = 0
                 views = {}
                 if mode == 'match':
-                    views[p] = visible(ref_hist, derive(seed, 'ref_mask', rnd, p, ref_id))
+                    views[p] = visible(ref_view_hist, derive(seed, 'ref_mask', rnd, p, ref_id))
                     views[ref_id] = visible(hist[p], derive(seed, 'ref_mask', rnd, ref_id, p))
                 for step, (t, s, r, pun) in enumerate(PAYOUT):
                     next_moves = {}
-                    for actor, opp, opp_h in ((p, ref_id, ref_hist), (ref_id, p, hist[p])):
+                    for actor, opp, opp_h in ((p, ref_id, ref_view_hist), (ref_id, p, hist[p])):
                         if sum(match_errors[actor].values()) >= 3:
                             next_moves[actor] = 'c'
                             continue
