@@ -30,15 +30,18 @@ const fullFormatter = { format: (ms) => { const p = bjParts(ms); return `${p.y}/
 
 // In-memory session state only — cleared on refresh or sign-out.
 const session = {
+  epoch: 0,
+  profileRequest: 0,
   token: '',
   profile: null,
+  submitting: false,
+  estimateSubmitting: false,
   uploadMode: 'file',
   selectedFile: null,
   selectedBytes: null,
   selectedSha256: null,
   selectedUtf8Ok: false,
   selectedHint: '请先选择 .py 文件',
-  pasteText: '',
   pasteBytes: null,
   pasteSha256: null,
   pasteHint: '请先粘贴 Python 策略代码',
@@ -90,12 +93,13 @@ function toast(message, kind = 'info') {
 }
 
 async function copyText(text, message) {
+  const epoch = session.epoch;
   try {
     await navigator.clipboard.writeText(text);
-    toast(message, 'success');
+    if (epoch === session.epoch) toast(message, 'success');
     return true;
   } catch {
-    toast('复制失败，请手动选中复制', 'error');
+    if (epoch === session.epoch) toast('复制失败，请手动选中复制', 'error');
     return false;
   }
 }
@@ -155,13 +159,15 @@ function updateClocks() {
 
 /* ---------- API ---------- */
 class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, requestId = '') {
     super(message);
     this.status = status;
+    this.requestId = requestId;
   }
 }
 
 async function api(path, { method = 'GET', data, contentType = 'application/json', auth = true } = {}) {
+  const epoch = session.epoch;
   const headers = {};
   if (auth) {
     if (!session.token) throw new ApiError('请先输入小组访问令牌', 401);
@@ -176,6 +182,7 @@ async function api(path, { method = 'GET', data, contentType = 'application/json
   } catch {
     throw new ApiError('无法连接托管服务器，请检查网络或稍后重试', 0);
   }
+  if (epoch !== session.epoch) throw new ApiError('会话已切换', 0);
   const serverMs = Date.parse(response.headers.get('date') || '');
   if (Number.isFinite(serverMs)) {
     const diff = serverMs - Date.now();
@@ -187,20 +194,25 @@ async function api(path, { method = 'GET', data, contentType = 'application/json
   } catch {
     // Reverse proxies may return non-JSON error pages.
   }
+  if (epoch !== session.epoch) throw new ApiError('会话已切换', 0);
   if (!response.ok) {
     const fallback = response.status === 429 ? '请求过于频繁，请稍后再试'
       : response.status >= 500 ? `服务暂不可用（HTTP ${response.status}）`
         : `请求失败（HTTP ${response.status}）`;
-    throw new ApiError(payload?.error || fallback, response.status);
+    throw new ApiError(payload?.error || fallback, response.status, payload?.request_id);
   }
-  return payload ?? {};
+  if (payload === null) throw new ApiError('无法读取服务返回的回执', 0);
+  return payload;
 }
 
 /** Run an authenticated action; a 401 ends the session instead of leaving a dead workspace. */
 async function guarded(action) {
+  const epoch = session.epoch;
   try {
-    return await action();
+    const result = await action();
+    return epoch === session.epoch ? result : undefined;
   } catch (err) {
+    if (epoch !== session.epoch) return undefined;
     if (err instanceof ApiError && err.status === 401 && session.profile) {
       signOut('', '登录已失效或令牌已被撤销，请重新登录。');
       return undefined;
@@ -246,6 +258,7 @@ function closeOnBackdrop(dialog) {
 function showAuthView(errorMsg = '') {
   $('auth-view').hidden = false;
   $('workspace-view').hidden = true;
+  $('issued-profile').hidden = true;
   $('signout-btn').hidden = true;
   const err = $('auth-error');
   err.textContent = errorMsg;
@@ -254,15 +267,23 @@ function showAuthView(errorMsg = '') {
 
 function showWorkspaceView() {
   $('auth-view').hidden = true;
-  $('workspace-view').hidden = false;
+  $('workspace-view').hidden = !session.profile;
+  $('issued-profile').hidden = Boolean(session.profile);
   $('signout-btn').hidden = false;
   $('auth-error').hidden = true;
 }
 
 function signOut(notice = '已退出登录，访问令牌已从页面内存清除', authError = '') {
+  session.epoch += 1;
   session.token = '';
   session.profile = null;
+  session.submitting = false;
+  session.estimateSubmitting = false;
   session.issuedPending = false;
+  for (const id of ['login-submit', 'enroll-submit', 'retry-issued-profile', 'refresh-me-btn', 'team-name-save', 'toggle-membership-btn', 'run-estimate-btn', 'submit-strategy-btn']) {
+    setBusy($(id), false);
+  }
+  $('submit-strategy-btn').textContent = '验证并提交';
   stopEstimatePolling();
   clearSelectedFile();
   clearPastedCode();
@@ -343,7 +364,7 @@ function renderEstimate(profile) {
 
   const currentTag = profile.current !== null ? vLabel(profile.current_seq, profile.current) : null;
   btn.textContent = currentTag ? `估算 ${currentTag} 今日排名` : '估算当前版本今日排名';
-  btn.disabled = !est?.available;
+  btn.disabled = session.estimateSubmitting || !est?.available;
 
   if (rec?.status === 'queued') {
     badge.className = 'badge badge-dot badge-warn';
@@ -460,6 +481,7 @@ function renderEstimate(profile) {
 function renderPipeline(profile) {
   const frozen = profile.frozen;
   const current = profile.versions.find((v) => v.id === profile.current) || null;
+  const currentHash = profile.current_sha256 ?? current?.sha256;
   const frozenTag = frozen ? vLabel(frozen.seq, frozen.version) : null;
   const currentTag = profile.current !== null ? vLabel(profile.current_seq ?? current?.seq, profile.current) : null;
 
@@ -470,8 +492,9 @@ function renderPipeline(profile) {
 
   $('kpi-current').textContent = currentTag || '—';
   $('kpi-current').classList.toggle('muted', profile.current === null);
-  $('kpi-current-hash').textContent = current ? shortHash(current.sha256) : '尚未提交通过验证的策略';
-  $('kpi-current-hash').title = current?.sha256 || '';
+  $('kpi-current-hash').textContent = currentHash ? shortHash(currentHash)
+    : profile.current === null ? '尚未提交通过验证的策略' : '当前版本不在最近版本列表中';
+  $('kpi-current-hash').title = currentHash || '';
 
   const badge = $('schedule-sync-badge');
   const text = $('schedule-sync-text');
@@ -578,10 +601,21 @@ function renderEvents(events) {
 }
 
 async function refreshProfile({ silent = false } = {}) {
+  const epoch = session.epoch;
+  const request = ++session.profileRequest;
   const data = await api('me');
+  if (epoch !== session.epoch || request !== session.profileRequest) return undefined;
   renderProfile(data);
   if (!silent) showWorkspaceView();
   return data;
+}
+
+async function refreshAfterChange(epoch) {
+  try {
+    await guarded(() => refreshProfile({ silent: true }));
+  } catch {
+    if (epoch === session.epoch) toast('操作已完成，暂时无法刷新小组资料。', 'info');
+  }
 }
 
 /* ---------- File selection, paste editor & local pre-check ---------- */
@@ -615,7 +649,6 @@ function activeSubmission() {
       ready,
       bytes,
       sha256: session.pasteSha256,
-      hasContent: session.pasteText.length > 0,
       hint: session.pasteHint,
     };
   }
@@ -626,15 +659,14 @@ function activeSubmission() {
     ready,
     bytes,
     sha256: session.selectedSha256,
-    hasContent: Boolean(session.selectedFile),
     hint: session.selectedHint,
   };
 }
 
 function syncSubmitControls() {
   const sub = activeSubmission();
-  $('submit-strategy-btn').disabled = !sub.ready;
-  $('submit-hint').textContent = sub.hint;
+  $('submit-strategy-btn').disabled = session.submitting || !sub.ready;
+  $('submit-hint').textContent = session.submitting ? '正在隔离沙箱中验证，通常需要几秒钟' : sub.hint;
 }
 
 function setUploadMode(mode) {
@@ -669,7 +701,6 @@ function clearPastedCode() {
     session.pasteHashTimer = 0;
   }
   session.pasteSeq += 1;
-  session.pasteText = '';
   session.pasteBytes = null;
   session.pasteSha256 = null;
   session.pasteHint = '请先粘贴 Python 策略代码';
@@ -692,7 +723,6 @@ function inspectPastedCode(rawText) {
     session.pasteHashTimer = 0;
   }
   const seq = ++session.pasteSeq;
-  session.pasteText = rawText;
   session.pasteSha256 = null;
   $('submit-feedback').hidden = true;
   $('clear-paste-btn').disabled = rawText.length === 0;
@@ -835,6 +865,7 @@ async function inspectSelectedFile(file) {
       shaEl.textContent = shortHash(hex);
       shaEl.title = hex;
     } catch {
+      if (session.selectedFile !== file) return;
       shaEl.textContent = '当前环境不可用';
     }
   } else {
@@ -850,133 +881,152 @@ async function inspectSelectedFile(file) {
 
 /* ---------- Actions ---------- */
 async function handleRestoreVersion(versionId, versionTag, button) {
+  const epoch = session.epoch;
   const ok = await confirmDialog({
     title: `将 ${versionTag} 设为下次冻结版本？`,
     desc: '今日已冻结的参赛版本不受影响；更改会在下次北京时间 00:00 冻结时生效，之前可随时改回。',
     ok: '设为下次版本',
   });
-  if (!ok) return;
+  if (!ok || epoch !== session.epoch) return;
   setBusy(button, true);
   try {
-    await guarded(async () => {
-      await api('restore', { method: 'POST', data: { version: versionId } });
-      await refreshProfile({ silent: true });
+    const restored = await guarded(() => api('restore', { method: 'POST', data: { version: versionId } }));
+    if (restored && epoch === session.epoch) {
       toast(`${versionTag} 已设为下次冻结版本`, 'success');
-    });
+      await refreshAfterChange(epoch);
+    }
   } catch (err) {
-    toast(err.message, 'error');
+    if (epoch === session.epoch) toast(err.message, 'error');
   } finally {
-    if (button.isConnected) setBusy(button, false);
+    if (epoch === session.epoch && button.isConnected) setBusy(button, false);
   }
 }
 
 async function handleToggleMembership() {
   if (!session.profile) return;
+  const epoch = session.epoch;
   const nextActive = !session.profile.active;
   const ok = await confirmDialog(nextActive
     ? { title: '恢复参赛？', desc: '本组会从下次北京时间 00:00 冻结起重新参加评测。', ok: '恢复参赛' }
     : { title: '暂停参赛？', desc: '本组将不参加下次冻结及之后的评测，今日已冻结的场次照常进行。令牌和版本都会保留，可随时恢复。', ok: '暂停参赛', tone: 'warn' });
-  if (!ok) return;
+  if (!ok || epoch !== session.epoch) return;
   const button = $('toggle-membership-btn');
   setBusy(button, true);
   try {
-    await guarded(async () => {
-      await api('membership', { method: 'POST', data: { active: nextActive } });
-      await refreshProfile({ silent: true });
+    const updated = await guarded(() => api('membership', { method: 'POST', data: { active: nextActive } }));
+    if (updated && epoch === session.epoch) {
       toast(nextActive ? '已设置为下次冻结起恢复参赛' : '已设置为下次冻结起暂停参赛', 'success');
-    });
+      await refreshAfterChange(epoch);
+    }
   } catch (err) {
-    toast(err.message, 'error');
+    if (epoch === session.epoch) toast(err.message, 'error');
   } finally {
-    setBusy(button, false);
+    if (epoch === session.epoch) setBusy(button, false);
   }
 }
 
 async function handleRequestEstimate() {
-  const est = session.profile?.estimate;
-  if (!est?.available || session.profile?.current === null) return;
-  const tag = vLabel(session.profile.current_seq, session.profile.current);
+  const profile = session.profile;
+  if (!profile?.estimate?.available || profile.current === null || session.estimateSubmitting) return;
+  const epoch = session.epoch;
+  const version = profile.current;
+  const tag = vLabel(profile.current_seq, version);
   const ok = await confirmDialog({
     title: `估算 ${tag} 今日大致排名？`,
     desc: `将使用当前生效版本 ${tag} 对照今日已公布场次在隔离沙箱中异步估测。每组每日仅限 1 次（不上公开榜、不暴露单场对手分），结果仅供参考。`,
     ok: '开始估算',
   });
-  if (!ok) return;
+  if (!ok || epoch !== session.epoch) return;
   const button = $('run-estimate-btn');
+  session.estimateSubmitting = true;
   setBusy(button, true);
   try {
-    await guarded(async () => {
-      await api('estimate', { method: 'POST', data: {} });
-      await refreshProfile({ silent: true });
+    const estimate = await guarded(() => api('estimate', { method: 'POST', data: { version } }));
+    if (estimate && epoch === session.epoch) {
+      session.profileRequest += 1;
+      session.profile = { ...session.profile, estimate };
+      renderEstimate(session.profile);
       toast('已加入今日估榜队列，完成后自动更新', 'success');
-    });
+      await refreshAfterChange(epoch);
+    }
   } catch (err) {
-    toast(err.message, 'error');
+    if (epoch === session.epoch) {
+      toast(err.message, 'error');
+      if (err.status === 409) await guarded(() => refreshProfile({ silent: true })).catch(() => {});
+    }
   } finally {
-    if (button.isConnected) setBusy(button, false);
-    if (session.profile) renderEstimate(session.profile);
+    if (epoch === session.epoch) {
+      session.estimateSubmitting = false;
+      setBusy(button, false);
+      renderEstimate(session.profile);
+    }
   }
 }
 
 async function handleSubmitStrategy() {
   const sub = activeSubmission();
-  if (!sub.ready || !sub.bytes) return;
+  if (!session.profile || session.submitting || !sub.ready || !sub.bytes) return;
+  const epoch = session.epoch;
   const payload = sub.bytes;
   const mode = sub.mode;
   let expectedSha = sub.sha256;
   const button = $('submit-strategy-btn');
   const feedback = $('submit-feedback');
+  session.submitting = true;
   setBusy(button, true);
   button.textContent = '验证中…';
-  $('submit-hint').textContent = '正在隔离沙箱中验证，通常需要几秒钟';
+  syncSubmitControls();
   feedback.hidden = true;
 
   try {
     if (!expectedSha && globalThis.crypto?.subtle) {
       expectedSha = await sha256Hex(payload).catch(() => null);
     }
+    if (epoch !== session.epoch) return;
     const result = await guarded(() => api('strategy', {
       method: 'POST',
       data: payload,
       contentType: 'application/octet-stream',
     }));
-    if (!result) return;
-    if (expectedSha && result.sha256 !== expectedSha) {
-      throw new ApiError('服务端回执的 SHA-256 与本地内容不一致，请立即检查网络环境', 0);
-    }
+    if (!result || epoch !== session.epoch) return;
     const tag = vLabel(result.seq, result.id);
-    feedback.className = 'callout callout-ok';
+    const mismatch = expectedSha && result.sha256 !== expectedSha;
+    feedback.className = `callout ${mismatch ? 'callout-warn' : 'callout-ok'}`;
     feedback.replaceChildren(
-      strokeIcon(ICON_CHECK),
+      strokeIcon(mismatch ? ICON_X : ICON_CHECK),
       h('span', null,
-        h('strong', { text: `验证通过，已入库为 ${tag}。` }),
-        ` 摘要与本地一致（${shortHash(result.sha256)}），将在下次北京时间 00:00 冻结。`,
+        h('strong', { text: mismatch ? `服务器确认已入库为 ${tag}，但摘要与本地内容不一致。` : `验证通过，已入库为 ${tag}。` }),
+        mismatch ? '请核对版本列表与服务端回执。'
+          : ` ${expectedSha ? '摘要与本地一致' : '服务端摘要'}（${shortHash(result.sha256)}），将在下次北京时间 00:00 冻结。`,
       ),
     );
     feedback.hidden = false;
-    if (mode === 'paste') clearPastedCode();
-    else clearSelectedFile();
-    await guarded(() => refreshProfile({ silent: true }));
-    toast(`${tag} 验证通过`, 'success');
+    if (!mismatch) {
+      if (mode === 'paste' && session.pasteBytes === payload) clearPastedCode();
+      if (mode === 'file' && session.selectedBytes === payload) clearSelectedFile();
+      toast(`${tag} 验证通过`, 'success');
+    }
+    await refreshAfterChange(epoch);
   } catch (err) {
+    if (epoch !== session.epoch) return;
+    const rejected = err.status >= 400 && err.status < 500;
     feedback.className = 'callout callout-bad';
     feedback.replaceChildren(
       strokeIcon(ICON_X),
-      h('span', null, h('strong', { text: '验证未通过：' }), err.message, h('br'), '原有版本保持不变。'),
+      h('span', null,
+        h('strong', { text: rejected ? '验证未通过：' : '未能确认提交结果：' }), err.message, h('br'),
+        rejected ? '原有版本保持不变。' : '请先刷新版本列表确认提交状态，再决定是否重试。',
+        err.requestId ? ` 请求编号 ${err.requestId}。` : '',
+      ),
     );
     feedback.hidden = false;
-    if (session.profile) await refreshProfile({ silent: true }).catch(() => {});
+    await guarded(() => refreshProfile({ silent: true })).catch(() => {});
   } finally {
-    button.classList.remove('is-busy');
-    button.textContent = '验证并提交';
-    const current = activeSubmission();
-    button.disabled = !current.ready;
-    if (current.hasContent) {
-      $('submit-hint').textContent = current.mode === 'paste'
-        ? '修改后可直接再次提交'
-        : '修改后可重新选择文件，或再次提交';
-    } else {
-      $('submit-hint').textContent = current.hint;
+    if (epoch === session.epoch) {
+      session.submitting = false;
+      button.classList.remove('is-busy');
+      button.textContent = '验证并提交';
+      syncSubmitControls();
     }
   }
 }
@@ -992,19 +1042,20 @@ async function handleSaveName(event) {
     return;
   }
   input.removeAttribute('aria-invalid');
-  const token = session.token;
+  const epoch = session.epoch;
   const button = $('team-name-save');
   setBusy(button, true);
   try {
     const saved = await guarded(() => api('name', { method: 'POST', data: { name } }));
-    if (!saved || session.token !== token) return;
+    if (!saved || epoch !== session.epoch) return;
+    session.profileRequest += 1;
     renderProfile({ ...session.profile, name: saved.name });
     input.value = saved.name;
     toast('组名已保存，下次冻结后随榜单公开', 'success');
   } catch (err) {
-    if (session.token === token) toast(err.message, 'error');
+    if (epoch === session.epoch) toast(err.message, 'error');
   } finally {
-    setBusy(button, false);
+    if (epoch === session.epoch) setBusy(button, false);
   }
 }
 
@@ -1040,6 +1091,29 @@ function showIssuedTokenBanner(token) {
   $('new-token-banner').hidden = false;
 }
 
+async function loadIssuedProfile() {
+  const button = $('retry-issued-profile');
+  if (!session.token || session.profile || button.disabled) return;
+  const epoch = session.epoch;
+  const status = $('issued-profile-status');
+  status.textContent = '令牌已签发，正在加载小组资料…';
+  setBusy(button, true);
+  try {
+    await refreshProfile();
+  } catch (err) {
+    if (epoch === session.epoch) {
+      status.textContent = `令牌已签发，小组资料暂未加载。${err.message}。请先保存令牌，再重新加载控制台。`;
+    }
+  } finally {
+    if (epoch === session.epoch) setBusy(button, false);
+  }
+}
+
+function setAuthBusy(busy) {
+  setBusy($('login-submit'), busy);
+  setBusy($('enroll-submit'), busy);
+}
+
 /* ---------- Wiring ---------- */
 function bindEvents() {
   $('tab-login').addEventListener('click', () => setAuthTab('login'));
@@ -1060,44 +1134,49 @@ function bindEvents() {
   $('panel-login').addEventListener('submit', async (e) => {
     e.preventDefault();
     const raw = $('token-input').value.trim();
-    if (!raw) return;
-    const button = $('login-submit');
-    setBusy(button, true);
+    if (!raw || $('login-submit').disabled || session.token) return;
+    const epoch = ++session.epoch;
+    setAuthBusy(true);
     $('auth-error').hidden = true;
     try {
       session.token = raw;
-      await refreshProfile();
+      const profile = await refreshProfile();
+      if (!profile || epoch !== session.epoch) return;
       $('token-input').value = '';
-      toast(`已进入第 ${session.profile.group} 组控制台`, 'success');
+      toast(`已进入第 ${profile.group} 组控制台`, 'success');
     } catch (err) {
+      if (epoch !== session.epoch) return;
       session.token = '';
       showAuthView(err.status === 401 ? '令牌无效或已被撤销，请检查后重试。' : err.message);
     } finally {
-      setBusy(button, false);
+      if (epoch === session.epoch) setAuthBusy(false);
     }
   });
 
   $('panel-enroll').addEventListener('submit', async (e) => {
     e.preventDefault();
     const invite = $('invite-input').value.trim();
-    if (!invite) return;
-    const button = $('enroll-submit');
-    setBusy(button, true);
+    if (!invite || $('enroll-submit').disabled || session.token) return;
+    const epoch = ++session.epoch;
+    setAuthBusy(true);
     $('auth-error').hidden = true;
     try {
       const enrolled = await api('enroll', { method: 'POST', data: { invite }, auth: false });
+      if (epoch !== session.epoch) return;
       $('invite-input').value = '';
       session.token = enrolled.token;
-      await refreshProfile();
       showIssuedTokenBanner(enrolled.token);
+      showWorkspaceView();
       toast(`第 ${enrolled.group} 组激活成功，请立即备份访问令牌`, 'success');
     } catch (err) {
-      session.token = '';
-      showAuthView(err.status === 401 ? '邀请码无效或已被使用。' : err.message);
+      if (epoch === session.epoch) showAuthView(err.status === 401 ? '邀请码无效或已被使用。' : err.message);
+      return;
     } finally {
-      setBusy(button, false);
+      if (epoch === session.epoch) setAuthBusy(false);
     }
+    if (epoch === session.epoch) await loadIssuedProfile();
   });
+  $('retry-issued-profile').addEventListener('click', loadIssuedProfile);
 
   $('toggle-issued-btn').addEventListener('click', () => {
     session.issuedVisible = !session.issuedVisible;
@@ -1105,7 +1184,8 @@ function bindEvents() {
     $('toggle-issued-btn').textContent = session.issuedVisible ? '隐藏' : '显示';
   });
   $('copy-issued-btn').addEventListener('click', async () => {
-    if (session.token && await copyText(session.token, '已复制访问令牌，请妥善保存')) {
+    const epoch = session.epoch;
+    if (session.token && await copyText(session.token, '已复制访问令牌，请妥善保存') && epoch === session.epoch) {
       $('issued-ack').checked = true;
       $('dismiss-issued-btn').disabled = false;
     }
@@ -1124,24 +1204,26 @@ function bindEvents() {
   });
 
   $('signout-btn').addEventListener('click', async () => {
+    const epoch = session.epoch;
     if (session.issuedPending && !(await confirmDialog({
       title: '还没确认保存令牌',
       desc: '退出后令牌将从页面清除且无法再次显示。确定已经保存好了吗？',
       ok: '仍然退出',
       tone: 'warn',
     }))) return;
-    signOut();
+    if (epoch === session.epoch) signOut();
   });
 
   $('refresh-me-btn').addEventListener('click', async () => {
+    const epoch = session.epoch;
     const button = $('refresh-me-btn');
     setBusy(button, true);
     try {
-      if (await guarded(() => refreshProfile({ silent: true }))) toast('已刷新本组状态');
+      if (await guarded(() => refreshProfile({ silent: true })) && epoch === session.epoch) toast('已刷新本组状态');
     } catch (err) {
-      toast(err.message, 'error');
+      if (epoch === session.epoch) toast(err.message, 'error');
     } finally {
-      setBusy(button, false);
+      if (epoch === session.epoch) setBusy(button, false);
     }
   });
   $('toggle-membership-btn').addEventListener('click', handleToggleMembership);
@@ -1217,18 +1299,22 @@ function bindEvents() {
   });
   $('delete-form').addEventListener('submit', (e) => e.preventDefault());
   $('confirm-delete-btn').addEventListener('click', async () => {
+    const epoch = session.epoch;
     const button = $('confirm-delete-btn');
     setBusy(button, true);
     try {
-      await guarded(() => api('delete', { method: 'POST', data: { confirm: true } }));
+      const deleted = await guarded(() => api('delete', { method: 'POST', data: { confirm: true } }));
+      if (!deleted || epoch !== session.epoch) return;
       deleteModal.close();
       session.issuedPending = false;
       signOut('删除请求已记录，访问令牌已立即撤销。');
     } catch (err) {
-      toast(err.message, 'error');
+      if (epoch === session.epoch) toast(err.message, 'error');
     } finally {
-      setBusy(button, $('delete-confirm-input').value.trim() !== 'DELETE');
-      button.classList.remove('is-busy');
+      if (epoch === session.epoch) {
+        setBusy(button, $('delete-confirm-input').value.trim() !== 'DELETE');
+        button.classList.remove('is-busy');
+      }
     }
   });
 }

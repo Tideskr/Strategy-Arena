@@ -74,7 +74,7 @@ test('verifyProofInBrowser verifies valid Ed25519 envelopes and rejects tamperin
       { group: 1, score: 120, rank: 1 },
       { group: 2, score: -170, rank: 2 },
     ],
-    manifest: { rules_version: 'arena-rules-2' },
+    manifest: { rules_version: 'arena-rules-2', games_per_group: 8 },
   };
   const payloadBytes = Buffer.from(JSON.stringify(payloadObj));
   const proof = {
@@ -102,11 +102,18 @@ test('verifyProofInBrowser verifies valid Ed25519 envelopes and rejects tamperin
   const badSig = { ...proof, signature: proof.signature.split('').reverse().join('') };
   await a.rejects(() => verifyProofInBrowser(badSig, pubJson, '2026-08-19'));
 
-  // Cross-check displayed rows against signed payload rows
-  const res3 = await verifyProofInBrowser(proof, pubJson, '2026-08-19', payloadObj.rows);
+  const snapshot = {
+    ...payloadObj,
+    manifest: { games_per_group: 8, rules_version: 'arena-rules-2' },
+    rows: payloadObj.rows.map((row) => ({ ...row, delta: 3 })),
+  };
+  const res3 = await verifyProofInBrowser(proof, pubJson, '2026-08-19', snapshot);
   a.equal(res3.groups, 2);
   await a.rejects(
-    () => verifyProofInBrowser(proof, pubJson, '2026-08-19', [{ group: 1, score: 999, rank: 1 }, payloadObj.rows[1]]),
+    () => verifyProofInBrowser(proof, pubJson, '2026-08-19', { ...snapshot, rows: [{ group: 1, score: 999, rank: 1 }, snapshot.rows[1]] }),
     /与页面当前展示数据不一致/,
   );
+  for (const changed of [{ seeds: [43] }, { rounds: 7 }, { manifest: { ...snapshot.manifest, games_per_group: 16 } }]) {
+    await a.rejects(() => verifyProofInBrowser(proof, pubJson, '2026-08-19', { ...snapshot, ...changed }), /与页面当前展示数据不一致/);
+  }
 });

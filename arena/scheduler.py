@@ -154,10 +154,10 @@ def run_estimate(store, day, team, demo, deadline=None):
         est=db.execute('SELECT * FROM estimates WHERE day=? AND team=?',(day,team)).fetchone()
         if not est or est['status']!='queued':
             return None
-        run_row=db.execute('SELECT manifest,status,result FROM runs WHERE day=?',(day,)).fetchone()
-        if not run_row or run_row['status']!='ready' or not run_row['result']:
+        run_row=db.execute('SELECT manifest,status,result,published FROM runs WHERE day=?',(day,)).fetchone()
+        if not run_row or run_row['status']!='ready' or not run_row['result'] or not run_row['published']:
             db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
-                       (now(),'今日正式场次尚未就绪，未消耗今日名额',day,team))
+                       (now(),'今日正式榜单尚未公布，未消耗今日名额',day,team))
             return None
         manifest=json.loads(run_row['manifest'])
         run_result=json.loads(run_row['result'])
@@ -223,12 +223,14 @@ def run_estimate(store, day, team, demo, deadline=None):
                 raise TimeoutError('estimate lease ended')
             return pool.call(i,a,seed)
         seed_scores, seed_errors, seed_ref, seed_ref_opp = [], [], [], []
+        exact_scores = []
         try:
             for idx,seed in enumerate(manifest['seeds']):
                 if deadline is not None and now()>=deadline:
                     raise TimeoutError('estimate lease ended')
                 if mode=='exact':
                     res=run(guests,call,seed,manifest['config'],ref_id=REF_ID if ref else None)
+                    exact_scores.append(res['scores'])
                     seed_scores.append(res['scores'].get(team,0))
                     seed_errors.append(res['errors'].get(team,{}))
                     if ref:
@@ -256,16 +258,22 @@ def run_estimate(store, day, team, demo, deadline=None):
             for k,n in counts.items():
                 errors[k]=errors.get(k,0)+n
         orig_students=sum('version' in v for v in manifest['players'].values())
-        base_weight=sum(cfg['baselines'].values())
-        base_games=((orig_students-1)+base_weight)*cfg['rounds']*seed_factor
+        baseline_count=len(cfg['baselines'])
+        base_games=((orig_students-1)+baseline_count)*cfg['rounds']*seed_factor
         est_students=sum(1 for pid in roster_ids if pid<10000)
-        est_games=((est_students-1)+base_weight)*cfg['rounds']*seed_factor
+        est_games=((est_students-1)+baseline_count)*cfg['rounds']*seed_factor
         avg=raw_score/est_games if est_games else 0.0
         comparable_score=raw_score if est_games==base_games else round(avg*base_games)
         rows=run_result.get('rows') or []
         old_row=next((r for r in rows if r['group']==team),None)
-        others=[r['score'] for r in rows if r['group']!=team]
-        est_rank=1+sum(1 for s in others if s>comparable_score)
+        if mode=='exact':
+            # Only the display score is normalized to the old roster size.
+            others=[agg(scores[pid] for scores in exact_scores) for pid in roster_ids if pid!=team and pid<10000]
+            rank_score=raw_score
+        else:
+            others=[r['score'] for r in rows if r['group']!=team]
+            rank_score=comparable_score
+        est_rank=1+sum(1 for s in others if s>rank_score)
         total_groups=len(others)+1
         baseline_score=old_row['score'] if old_row else None
         baseline_rank=old_row['rank'] if old_row else None
@@ -403,17 +411,28 @@ def work(store,demo,at=None):
     parallel=_int_setting('ARENA_PARALLEL',1,1,5)
     first_kept=(date.fromisoformat(day)-timedelta(days=2)).isoformat()
     next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    official_query="""SELECT day,manifest FROM runs WHERE day BETWEEN ? AND ?
+        AND status IN ('frozen','running') ORDER BY day DESC"""
+
+    def runnable_manifest(row, current, report_mismatch=False):
+        candidate=row['day']
+        if current < cutoff(candidate)+60_000_000:
+            return None
+        manifest=json.loads(row['manifest'])
+        if not compatible_revision(manifest.get('revision'),release):
+            if report_mismatch:
+                print(f'frozen evaluator revision differs for {candidate}; restore pinned evaluator',file=sys.stderr)
+            return None
+        return manifest
+
     with store.tx() as db:
-        pending=db.execute("""SELECT day,manifest FROM runs WHERE day BETWEEN ? AND ?
-                AND status IN ('frozen','running') ORDER BY day DESC""",(first_kept,day)).fetchall()
+        pending=db.execute(official_query,(first_kept,day)).fetchall()
+    attempted_official=False
     for row in pending:
         candidate=row['day']
         current=now() if at is None else ts
-        if current < cutoff(candidate)+60_000_000:
-            continue
-        manifest=json.loads(row['manifest'])
-        if not compatible_revision(manifest.get('revision'),release):
-            print(f'frozen evaluator revision differs for {candidate}; restore pinned evaluator',file=sys.stderr)
+        manifest=runnable_manifest(row,current,report_mismatch=True)
+        if manifest is None:
             continue
         # Old runs get bounded slices and can never carry past midnight.
         lease=cutoff(next_day)
@@ -421,12 +440,13 @@ def work(store,demo,at=None):
             lease=min(lease,current+60_000_000)
         if current>=lease:
             break
+        attempted_official=True
         try:
             evaluate(store,manifest,demo,parallel,lease if at is None else None)
         except Exception as exc:
             print(f'retryable evaluation failure for {candidate}: {type(exc).__name__}',file=sys.stderr)
-    # Only process daytime once-per-day rank estimates when no official run is pending.
-    if pending:
+    # Runnable official work retains priority over daytime rank estimates.
+    if attempted_official:
         return
     current=now() if at is None else ts
     with store.tx(True) as db:
@@ -445,7 +465,7 @@ def work(store,demo,at=None):
         if current>=cutoff(day,23)+35*60_000_000:
             break
         with store.tx() as db:
-            if db.execute("SELECT 1 FROM runs WHERE day BETWEEN ? AND ? AND status IN ('frozen','running')",(first_kept,day)).fetchone():
+            if any(runnable_manifest(row,current) is not None for row in db.execute(official_query,(first_kept,day))):
                 break
             nxt=db.execute("SELECT team FROM estimates WHERE day=? AND status='queued' ORDER BY created ASC LIMIT 1",(day,)).fetchone()
         if not nxt:

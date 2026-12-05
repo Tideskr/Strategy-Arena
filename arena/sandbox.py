@@ -21,7 +21,10 @@ EXAMPLES = {p.stem:p.read_bytes() for p in (ROOT/'examples').glob('*.py')}
 MAX_SOURCE=32768
 TIMEOUT=.5
 class SandboxUnavailable(RuntimeError):
-    pass
+    def __init__(self, message, *, phase='sandbox', guest_name=None):
+        super().__init__(message)
+        self.phase=phase
+        self.guest_name=guest_name
 class Rejected(ValueError):
     pass
 
@@ -43,7 +46,7 @@ def command(name, demo, scope=None):
     image=os.environ.get('ARENA_SANDBOX_IMAGE','')
     import re
     if not re.fullmatch(r'sha256:[a-f0-9]{64}|[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}',image):
-        raise SandboxUnavailable('configure an immutable ARENA_SANDBOX_IMAGE')
+        raise SandboxUnavailable('configure an immutable ARENA_SANDBOX_IMAGE',phase='image')
     clean_proxy=[a for key in ('HTTP_PROXY','HTTPS_PROXY','NO_PROXY','ALL_PROXY','FTP_PROXY',
                                'http_proxy','https_proxy','no_proxy','all_proxy','ftp_proxy')
                  for a in ('--env',key+'=')]
@@ -57,6 +60,7 @@ def command(name, demo, scope=None):
 class Guest:
     def __init__(self, src, demo=False, *, scope=None):
         self.src,self.demo,self.proc=src,demo,None
+        self.name=None
         self._seen_history_ids=None
         self._cached_histories=None
         self._cached_tail=None
@@ -126,14 +130,15 @@ class Guest:
             return b'invalid'
     def open(self):
         if self.proc is not None:
-            raise SandboxUnavailable('cannot open an already-running or unconfirmed guest')
+            raise SandboxUnavailable('cannot open an already-running or unconfirmed guest',
+                                     phase='startup',guest_name=self.name)
         self.name='arena-'+uuid.uuid4().hex
         try:
             demo_env={'PYTHONPATH': str(ROOT), 'PYTHONHASHSEED':'0', 'PYTHONDONTWRITEBYTECODE':'1'}
             self.proc=subprocess.Popen(command(self.name,self.demo,self.scope),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL,bufsize=0,env=demo_env if self.demo else None)
         except OSError:
-            raise SandboxUnavailable('cannot start sandbox') from None
+            raise SandboxUnavailable('cannot start sandbox',phase='startup',guest_name=self.name) from None
         for f in [self.proc.stdin,self.proc.stdout]:
             os.set_blocking(f.fileno(),False)
         try:
@@ -143,19 +148,21 @@ class Guest:
             raise Rejected('策略加载超时') from None
         except (OSError,EOFError):
             self.close()
-            raise SandboxUnavailable('sandbox exited before handshake') from None
+            raise SandboxUnavailable('sandbox exited before handshake',phase='handshake',guest_name=self.name) from None
         if result!=(HANDSHAKE if self.demo else PRODUCTION_HANDSHAKE):
             self.close()
             if result==b'guard_failed':
-                raise SandboxUnavailable('production guest task guard could not be installed')
+                raise SandboxUnavailable('production guest task guard could not be installed',
+                                         phase='handshake',guest_name=self.name)
             if result==b'policy':
                 raise Rejected('策略语法或导入不符合当前课程试行规则')
             if result==b'rejected':
                 raise Rejected('策略初始化失败或接口不符合规则')
-            raise SandboxUnavailable('sandbox protocol mismatch: rebuild the pinned guest image')
+            raise SandboxUnavailable('sandbox protocol mismatch: rebuild the pinned guest image',
+                                     phase='handshake',guest_name=self.name)
     def call(self,args,seed):
         if self.teardown_pending:
-            raise SandboxUnavailable('guest teardown still unconfirmed')
+            raise SandboxUnavailable('guest teardown still unconfirmed',phase='cleanup',guest_name=self.name)
         if self.proc is None:
             try:
                 self.open()
@@ -181,21 +188,34 @@ class Guest:
             return
         p=self.proc
         self.teardown_pending=True
+        removal_in_progress=False
         if not self.demo:
             # A lost daemon or failed removal is not proof that this slot is free.
             # Keep the process reference and refuse reuse; callers may retry cleanup.
             try:
                 rm=subprocess.run(['docker','rm','-f',self.name],capture_output=True,timeout=10,check=False)
             except (OSError,subprocess.TimeoutExpired):
-                raise SandboxUnavailable('could not confirm guest teardown') from None
+                raise SandboxUnavailable('could not confirm guest teardown',phase='cleanup',guest_name=self.name) from None
             if rm.returncode and b'No such container:' not in rm.stderr:
-                raise SandboxUnavailable('could not confirm guest teardown')
+                conflict=f'removal of container {self.name} is already in progress'.encode()
+                if conflict not in rm.stderr:
+                    raise SandboxUnavailable('could not confirm guest teardown',phase='cleanup',guest_name=self.name)
+                removal_in_progress=True
         try:
-            if p.poll() is None:
+            # On a removal conflict, let the attached docker run --rm finish waiting for Docker.
+            if not removal_in_progress and p.poll() is None:
                 p.kill()
             p.wait(timeout=10)
         except (OSError,subprocess.TimeoutExpired):
-            raise SandboxUnavailable('could not reap guest client') from None
+            raise SandboxUnavailable('could not reap guest client',phase='cleanup',guest_name=self.name) from None
+        if removal_in_progress:
+            try:
+                remaining=subprocess.run(['docker','ps','-aq','--filter',f'name=^/{self.name}$'],
+                                         capture_output=True,timeout=10,check=True)
+            except (OSError,subprocess.SubprocessError):
+                raise SandboxUnavailable('could not confirm guest teardown',phase='cleanup',guest_name=self.name) from None
+            if remaining.stdout.strip():
+                raise SandboxUnavailable('could not confirm guest teardown',phase='cleanup',guest_name=self.name)
         p.stdin.close()
         p.stdout.close()
         self.proc=None
@@ -211,9 +231,9 @@ def verify_evaluator_clear(scope):
         query=subprocess.run(['docker','ps','-aq','--filter','label=io.strategy-arena.eval-scope='+scope],
                              check=True,capture_output=True,timeout=10)
     except (OSError,subprocess.SubprocessError):
-        raise SandboxUnavailable('could not check for stale evaluator guests') from None
+        raise SandboxUnavailable('could not check for stale evaluator guests',phase='orphan_check') from None
     if query.stdout.strip():
-        raise SandboxUnavailable('stale evaluator guests must be reviewed by the trustee')
+        raise SandboxUnavailable('stale evaluator guests must be reviewed by the trustee',phase='orphan_check')
 
 def verify_runtime():
     """Check the registered runsc path/type as well as the live container handshake."""
@@ -226,7 +246,7 @@ def verify_runtime():
         if path!='runsc' and runtime!='io.containerd.runsc.v1':
             raise ValueError()
     except (OSError,ValueError,KeyError,AttributeError,TypeError,subprocess.SubprocessError):
-        raise SandboxUnavailable('Docker runsc runtime is not configured') from None
+        raise SandboxUnavailable('Docker runsc runtime is not configured',phase='runtime') from None
 
 def preflight(demo):
     if not demo:
@@ -236,7 +256,7 @@ def preflight(demo):
     try:
         g.open()
     except Rejected:
-        raise SandboxUnavailable('reference sandbox handshake failed') from None
+        raise SandboxUnavailable('reference sandbox handshake failed',phase='handshake',guest_name=g.name) from None
     finally:
         g.close()
 

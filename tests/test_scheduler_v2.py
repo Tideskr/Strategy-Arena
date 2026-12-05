@@ -79,6 +79,36 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(resumed['calls'],1000)
         self.assertEqual(set(resumed['scores'].values()),{560})
 
+    def test_reference_resume_keeps_completed_bouts_and_round_start_view(self):
+        reference=20000
+        roster=[*range(1,8),reference]
+        cfg=config_of({'rounds':2,'history':'round','sampling':'call','reference':{'name':'allc'}})
+        frames=[]
+
+        def trace_into(trace, interrupt=False):
+            def decide(group,args,seed):
+                if args[0]==1 and args[4]==reference:
+                    if args[1]==0:
+                        trace.append(group)
+                    if interrupt and len(trace)==5 and args[1]==2:
+                        raise TimeoutError('interrupted reference bout')
+                seen=sum(row.count('b') for row in args[7])
+                return ('b' if (seen+seed)%5<2 else 'c'),None
+            return decide
+
+        full_trace=[]
+        full=run(roster,trace_into(full_trace),12,cfg,ref_id=reference,record_snapshots=True)
+        with self.assertRaisesRegex(TimeoutError,'interrupted reference bout'):
+            run(roster,trace_into([],interrupt=True),12,cfg,ref_id=reference,record_snapshots=True,
+                checkpoint=lambda frame:frames.append(json.loads(json.dumps(frame))),checkpoint_matches=3)
+        self.assertTrue(any(f['next_round']==1 and f.get('next_ref_match')==3 for f in frames))
+        saved=frames[-1]
+        self.assertEqual((saved['next_round'],saved['next_match'],saved['next_ref_match']),(1,21,4))
+        resumed_trace=[]
+        resumed=run(roster,trace_into(resumed_trace),12,cfg,saved,ref_id=reference,record_snapshots=True)
+        self.assertEqual(resumed_trace,full_trace[4:])
+        self.assertEqual(json.loads(json.dumps(resumed)),json.loads(json.dumps(full)))
+
 
 class ControlAndWork(unittest.TestCase):
     def setUp(self):
@@ -224,10 +254,73 @@ class ControlAndWork(unittest.TestCase):
             overview=self.store.admin_overview()
         self.assertEqual(overview['runs'][0]['ref_error_count'],3)
 
+    def evaluate_published(self, manifest):
+        result=evaluate(self.store,manifest,True,1)
+        with self.store.tx(True) as db:
+            db.execute('UPDATE runs SET published=1 WHERE day=?',(manifest['day'],))
+        return result
+
+    def test_unrunnable_older_round_does_not_block_estimates(self):
+        stale=self.rev | {'code':'0'*64}
+        self.store.freeze(PREVIOUS,self.cfg,stale,cutoff(PREVIOUS))
+        today=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(today)
+        when=cutoff(DAY,9)
+        self.store.request_estimate(1,when)
+        with redirect_stderr(io.StringIO()) as messages:
+            work(self.store,True,when+1)
+        self.assertIn(f'frozen evaluator revision differs for {PREVIOUS}',messages.getvalue())
+        with self.store.tx() as db:
+            self.assertEqual(db.execute('SELECT status FROM runs WHERE day=?',(PREVIOUS,)).fetchone()[0],'frozen')
+            self.assertEqual(db.execute('SELECT status FROM estimates WHERE day=? AND team=1',(DAY,)).fetchone()[0],'ready')
+
+    def test_exact_rank_uses_rescored_opponents_and_unscaled_newcomer_scores(self):
+        self.store.submit(2,EXAMPLES['alld'],cutoff(DAY)-1)
+        today=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(today)
+        when=cutoff(DAY,9)
+
+        self.store.submit(1,EXAMPLES['alld'],when-1)
+        self.store.request_estimate(1,when)
+        revised=run_estimate(self.store,DAY,1,True)
+        self.assertEqual((revised['mode'],revised['score'],revised['rank']),('exact',-45,1))
+        self.assertEqual(revised['baseline_rank'],2)
+
+        self.store.enroll(self.store.invite(3),when)
+        self.store.submit(3,EXAMPLES['alld'],when+1)
+        self.store.request_estimate(3,when+2)
+        newcomer=run_estimate(self.store,DAY,3,True)
+        self.assertEqual((newcomer['score'],newcomer['rank'],newcomer['total_groups']),(38,1,3))
+        self.assertIsNone(newcomer['baseline_rank'])
+
+    def test_estimate_match_average_counts_weighted_baseline_once(self):
+        cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[7],'baselines':{'allc':2}})
+        today=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(today)
+        when=cutoff(DAY,9)
+        self.store.request_estimate(1,when)
+        estimate=run_estimate(self.store,DAY,1,True)
+        self.assertEqual((estimate['score'],estimate['avg'],estimate['games']),(210,105,2))
+
+    def test_worker_refuses_legacy_estimate_before_publication(self):
+        today=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(today)
+        when=cutoff(DAY,9)
+        self.store.request_estimate(1,when)
+        with self.store.tx(True) as db:
+            db.execute('UPDATE runs SET published=0 WHERE day=?',(DAY,))
+        with patch('arena.scheduler.preflight') as preflight:
+            self.assertIsNone(run_estimate(self.store,DAY,1,True))
+            preflight.assert_not_called()
+        with self.store.tx() as db:
+            rec=db.execute('SELECT status,error FROM estimates WHERE day=? AND team=1',(DAY,)).fetchone()
+            self.assertEqual(rec['status'],'failed')
+            self.assertIn('尚未公布',rec['error'])
+
     def test_estimate_lifecycle_exact_mean_field_and_guardrails(self):
         cfg=config_of({'rounds':2,'seed_count':1,'fixed_seeds':[17],'reference':{'name':'tft'}})
         m=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
-        evaluate(self.store,m,True,1)
+        self.evaluate_published(m)
         # Before 08:00: cannot request estimate.
         with self.assertRaises(EstimateConflict):
             self.store.request_estimate(1,cutoff(DAY,7))
@@ -275,7 +368,7 @@ class ControlAndWork(unittest.TestCase):
             self.store.enroll(self.store.invite(team),cutoff(day2)-2)
             self.store.submit(team,EXAMPLES['tft' if team%2 else 'allc'],cutoff(day2)-1)
         m2=self.store.freeze(day2,config_of({'rounds':2,'seed_count':1,'fixed_seeds':[23]}),self.rev,cutoff(day2))
-        evaluate(self.store,m2,True,1)
+        self.evaluate_published(m2)
         with self.store.tx() as db:
             run_row=db.execute('SELECT * FROM runs WHERE day=?',(day2,)).fetchone()
             self.assertNotIn('round_snapshots',json.loads(run_row['result']))

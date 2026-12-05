@@ -2,12 +2,14 @@ import json
 import os
 from pathlib import Path
 import socket
+from subprocess import CompletedProcess
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from uuid import UUID
 from arena.api import Server
 from arena.client import request
 from arena.engine import config_of
@@ -99,6 +101,40 @@ class Integration(unittest.TestCase):
         self.api('strategy/../secret',EXAMPLES['allc'],t,status=404,raw=True)
         self.api('membership',{'active':True,'team':1},t,status=400)
         self.api('source',token=t,status=404)
+    def test_upload_rejection_requires_confirmed_auto_removal(self):
+        token=self.enroll(22)
+        self.s.demo=False
+        guest_id=UUID(int=1)
+        name='arena-'+guest_id.hex
+        remove=['docker','rm','-f',name]
+        check=['docker','ps','-aq','--filter',f'name=^/{name}$']
+        conflict=f'Error response from daemon: removal of container {name} is already in progress\n'.encode()
+
+        for remaining,status,error in [(b'',422,'策略语法或导入不符合当前课程试行规则'),
+                                       (b'abcdef123456\n',503,'隔离评测环境暂不可用')]:
+            with self.subTest(status=status):
+                process=Mock()
+
+                def docker(args, **kwargs):
+                    if args==remove:
+                        return CompletedProcess(args,1,b'',conflict)
+                    self.assertEqual(args,check)
+                    process.wait.assert_called_with(timeout=10)
+                    return CompletedProcess(args,0,remaining,b'')
+
+                with (patch.dict(os.environ,{'ARENA_SANDBOX_IMAGE':'sha256:'+'a'*64}),
+                      patch('arena.sandbox.uuid.uuid4',return_value=guest_id),
+                      patch('arena.sandbox.verify_runtime'),
+                      patch('arena.sandbox.os.set_blocking'),
+                      patch('arena.sandbox.subprocess.Popen',return_value=process),
+                      patch('arena.sandbox.subprocess.run',side_effect=docker),
+                      patch.object(Guest,'exchange',return_value=b'policy')):
+                    response=self.api('strategy',b'def strategy(',token,status=status,raw=True)
+                self.assertEqual(response['error'],error)
+                if status==503:
+                    self.assertRegex(response['request_id'],r'^[a-f0-9]{24}$')
+                process.kill.assert_not_called()
+        self.assertIsNone(self.api('me',token=token)['current'])
     def test_demo_cannot_run_student_code(self):
         with self.assertRaises(Rejected): Guest(b'not a bundled example',True)
         with patch.dict(os.environ,{'ARENA_SANDBOX_IMAGE':''}):

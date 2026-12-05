@@ -65,10 +65,16 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
     count = start['matches'] if start else 0
     first_round = start['next_round'] if start else 0
     first_match = start.get('next_match',0) if start else 0
+    first_ref_match = start.get('next_ref_match') if start else None
     matches_per_round = len(roster)*(len(roster)-1)//2
+    if first_ref_match is None:
+        valid_match = (0 <= first_match < max(1,matches_per_round) and
+                       (first_round < config['rounds'] or first_match == 0))
+    else:
+        valid_match = (ref_id is not None and first_round < config['rounds'] and
+                       first_match == matches_per_round and 0 <= first_ref_match < len(students))
     if not (0 <= first_round <= config['rounds'] and
-            0 <= first_match < max(1,matches_per_round) and
-            (first_round < config['rounds'] or first_match == 0) and
+            valid_match and
             count == first_round*matches_per_round + first_match and
             set(scores) == set(errors) == set(hist)):
         raise ValueError('checkpoint does not match this league')
@@ -94,7 +100,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
     else:
         hist_opps = round_snapshots = ref_snapshots = None
 
-    def save(rnd, match, round_history=None):
+    def save(rnd, match, round_history=None, *, ref_match=None, ref_round_history=None):
         frame = dict(next_round=rnd, next_match=match, scores=dict(scores),
                      errors={k:dict(v) for k,v in errors.items()},
                      history=_compact(hist), calls=calls, matches=count)
@@ -105,6 +111,9 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             frame['ref_opp_scores'] = dict(ref_opp_scores)
             frame['ref_errors'] = {k:dict(v) for k,v in ref_errors.items()}
             frame['ref_history'] = [(''.join(a), ''.join(b)) for a, b in ref_hist]
+            if ref_match is not None:
+                frame['next_ref_match'] = ref_match
+                frame['ref_round_history'] = ref_round_history
         if record_snapshots:
             frame['history_opps'] = {k: list(v) for k, v in hist_opps.items()}
             frame['round_snapshots'] = round_snapshots
@@ -119,12 +128,13 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
         if config['schedule']=='shuffle':
             random.Random(derive(seed,'schedule',rnd)).shuffle(pairs)
         offset = first_match if rnd == first_round else 0
-        if record_snapshots and offset == 0:
+        resuming_reference = rnd == first_round and first_ref_match is not None
+        if record_snapshots and offset == 0 and not resuming_reference:
             round_snapshots[str(rnd)] = {
                 str(p): [[opp, ''.join(a), ''.join(b)] for opp, (a, b) in zip(hist_opps[p], hist[p])]
                 for p in roster
             }
-        if timing == 'round':
+        if timing == 'round' and not resuming_reference:
             base = _histories(roster, start['round_history']) if offset else hist
             frozen = {i:tuple(h) for i,h in base.items()}
             frozen_compact = _compact(frozen) if checkpoint else None
@@ -192,10 +202,20 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             ref_order = list(students)
             if config['schedule'] == 'shuffle':
                 random.Random(derive(seed, 'ref_schedule', rnd)).shuffle(ref_order)
-            ref_view_hist = tuple(ref_hist)
+            ref_offset = first_ref_match if resuming_reference else 0
+            # A resumed exhibition must use the view from before the first bout.
+            if resuming_reference:
+                ref_round_history = start['ref_round_history']
+                ref_view_hist = tuple((tuple(a), tuple(b)) for a, b in ref_round_history)
+            else:
+                ref_view_hist = tuple(ref_hist)
+                ref_round_history = [(''.join(a), ''.join(b)) for a, b in ref_view_hist]
             if record_snapshots:
-                ref_snapshots[str(rnd)] = [(''.join(a), ''.join(b)) for a, b in ref_view_hist]
-            for p in ref_order:
+                ref_snapshots[str(rnd)] = ref_round_history
+            if checkpoint and ref_order and not resuming_reference:
+                save(rnd, matches_per_round, ref_match=0, ref_round_history=ref_round_history)
+            ref_committed = ref_offset
+            for idx, p in enumerate(ref_order[ref_offset:], ref_offset):
                 moves = {p: (), ref_id: ()}
                 match_errors = {p: dict(ref_errors[p]), ref_id: dict(ref_errors[ref_id])}
                 score_p = score_ref = 0
@@ -203,31 +223,40 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                 if mode == 'match':
                     views[p] = visible(ref_view_hist, derive(seed, 'ref_mask', rnd, p, ref_id))
                     views[ref_id] = visible(hist[p], derive(seed, 'ref_mask', rnd, ref_id, p))
-                for step, (t, s, r, pun) in enumerate(PAYOUT):
-                    next_moves = {}
-                    for actor, opp, opp_h in ((p, ref_id, ref_view_hist), (ref_id, p, hist[p])):
-                        if sum(match_errors[actor].values()) >= 3:
-                            next_moves[actor] = 'c'
-                            continue
-                        v = views[actor] if mode == 'match' else visible(opp_h, derive(seed, 'ref_mask', rnd, actor, opp, step))
-                        args = (rnd, step, actor, moves[actor], opp, moves[opp], PAYOUT, *v)
-                        val, error = call(actor, args, derive(seed, 'ref_decision', rnd, actor, opp, step))
-                        if not error and (type(val) is not str or val not in ('c', 'b')):
-                            error = 'invalid'
-                        if error:
-                            match_errors[actor][error] = match_errors[actor].get(error, 0) + 1
-                            val = 'c'
-                        next_moves[actor] = val
-                    x, y = next_moves[p], next_moves[ref_id]
-                    moves[p] += (x,)
-                    moves[ref_id] += (y,)
-                    pa, pb = (r, r) if x == y == 'c' else (pun, pun) if x == y else (t, s) if x == 'b' else (s, t)
-                    score_p += pa
-                    score_ref += pb
+                try:
+                    for step, (t, s, r, pun) in enumerate(PAYOUT):
+                        next_moves = {}
+                        for actor, opp, opp_h in ((p, ref_id, ref_view_hist), (ref_id, p, hist[p])):
+                            if sum(match_errors[actor].values()) >= 3:
+                                next_moves[actor] = 'c'
+                                continue
+                            v = views[actor] if mode == 'match' else visible(opp_h, derive(seed, 'ref_mask', rnd, actor, opp, step))
+                            args = (rnd, step, actor, moves[actor], opp, moves[opp], PAYOUT, *v)
+                            val, error = call(actor, args, derive(seed, 'ref_decision', rnd, actor, opp, step))
+                            if not error and (type(val) is not str or val not in ('c', 'b')):
+                                error = 'invalid'
+                            if error:
+                                match_errors[actor][error] = match_errors[actor].get(error, 0) + 1
+                                val = 'c'
+                            next_moves[actor] = val
+                        x, y = next_moves[p], next_moves[ref_id]
+                        moves[p] += (x,)
+                        moves[ref_id] += (y,)
+                        pa, pb = (r, r) if x == y == 'c' else (pun, pun) if x == y else (t, s) if x == 'b' else (s, t)
+                        score_p += pa
+                        score_ref += pb
+                except Exception:
+                    if checkpoint and idx > ref_committed:
+                        save(rnd, matches_per_round, ref_match=idx, ref_round_history=ref_round_history)
+                    raise
                 ref_scores[p] += score_p
                 ref_opp_scores[p] += score_ref
                 ref_errors.update(match_errors)
                 ref_hist.append((moves[ref_id], moves[p]))
+                completed = idx + 1
+                if checkpoint and completed < len(ref_order) and completed-ref_committed >= checkpoint_matches:
+                    save(rnd, matches_per_round, ref_match=completed, ref_round_history=ref_round_history)
+                    ref_committed = completed
         if checkpoint:
             save(rnd+1, 0)
     out = dict(scores=scores, errors=errors, calls=calls, matches=count)
@@ -293,7 +322,7 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
             else:
                 for _, e_my, e_vs in raw_opp_hist:
                     opp_rows.append((tuple(e_my), tuple(e_vs)))
-                if past:
+                if past and str(target) not in snap:
                     opp_rows.append(past[-1])
                     if len(opp_rows) > 20:
                         opp_rows = opp_rows[-20:]

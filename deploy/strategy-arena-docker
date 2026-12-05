@@ -1,0 +1,78 @@
+#!/usr/bin/python3 -I
+"""Root-owned allowlist for the sandbox operations used by Arena services."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+RELEASE = Path('/opt/strategy-arena').resolve()
+DOCKER = ['/usr/bin/docker', '--host=unix:///run/docker.sock']
+ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/root', 'LANG': 'C'}
+NAME = re.compile(r'arena-[a-f0-9]{32}')
+SCOPE = re.compile(r'io\.strategy-arena\.eval-scope=([a-f0-9]{24})')
+ROLE = 'io.strategy-arena.role=guest'
+
+
+def denied():
+    sys.exit('permission denied: unsupported Arena sandbox operation')
+
+
+def pinned_image():
+    for line in (RELEASE / 'release.env').read_text().splitlines():
+        if line.startswith('ARENA_SANDBOX_IMAGE='):
+            return line.split('=', 1)[1]
+    denied()
+
+
+def remove_guest(name):
+    found = subprocess.run(
+        [*DOCKER, 'container', 'inspect', '--format',
+         '{{.Id}} {{index .Config.Labels "io.strategy-arena.role"}}', name],
+        env=ENV, capture_output=True, timeout=8,
+    )
+    if found.returncode:
+        if b'No such container:' in found.stderr or b'No such object:' in found.stderr:
+            sys.exit(f'No such container: {name}')
+        sys.stderr.buffer.write(found.stderr)
+        return found.returncode
+    guest = re.fullmatch(rb'([a-f0-9]{64}) guest', found.stdout.strip())
+    if not guest:
+        denied()
+    # The ID binds removal to the container whose role was checked, even if its name is reused.
+    container_id = guest[1].decode('ascii')
+    removed = subprocess.run([*DOCKER, 'rm', '-f', container_id], env=ENV, capture_output=True, timeout=8)
+    sys.stdout.buffer.write(removed.stdout)
+    sys.stderr.buffer.write(removed.stderr.replace(guest[1], name.encode('ascii')))
+    return removed.returncode
+
+
+def main(args):
+    if args == ['info', '--format', '{{json .Runtimes}}']:
+        pass
+    elif len(args) == 5 and args[:4] == ['image', 'inspect', '--format', '{{.Id}}']:
+        if args[4] != pinned_image():
+            denied()
+    elif len(args) == 3 and args[:2] == ['rm', '-f'] and NAME.fullmatch(args[2]):
+        return remove_guest(args[2])
+    elif len(args) == 4 and args[:3] == ['ps', '-aq', '--filter']:
+        if not (re.fullmatch(r'name=\^/arena-[a-f0-9]{32}\$', args[3]) or
+                args[3].startswith('label=') and SCOPE.fullmatch(args[3][6:])):
+            denied()
+        args = [*args, '--filter', 'label=' + ROLE]
+    elif len(args) > 11 and args[0] == 'run' and NAME.fullmatch(args[6]):
+        sys.path.insert(0, str(RELEASE))
+        from arena.sandbox import command
+
+        os.environ['ARENA_SANDBOX_IMAGE'] = pinned_image()
+        scope = SCOPE.fullmatch(args[11])
+        if args != command(args[6], False, scope[1] if scope else None)[1:]:
+            denied()
+    else:
+        denied()
+    os.execve(DOCKER[0], [*DOCKER, *args], ENV)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

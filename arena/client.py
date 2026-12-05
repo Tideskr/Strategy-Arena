@@ -51,7 +51,10 @@ def main():
         if o.cmd=='restore':
             data={'version':o.version}
         if o.cmd=='estimate':
-            data={}
+            profile=request(o.origin,'me','GET',token,local=o.local_demo)
+            if profile['current'] is None:
+                raise ValueError('no strategy has passed validation')
+            data={'version':profile['current']}
         if o.cmd=='delete':
             if input('Type DELETE to revoke access and request source deletion: ')!='DELETE':
                 return

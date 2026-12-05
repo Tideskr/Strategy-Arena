@@ -84,10 +84,20 @@ function parsePublicKeyInput(rawText) {
   return { der, declaredKeyId };
 }
 
+function sameJson(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameJson(v, b[i]));
+  }
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]));
+}
+
 /**
- * Verify a downloaded proof envelope against user-supplied Ed25519 public key.
+ * Verify a proof against a supplied public key and, if provided, the displayed snapshot.
  */
-export async function verifyProofInBrowser(proof, rawKeyInput, expectedDay, expectedRows) {
+export async function verifyProofInBrowser(proof, rawKeyInput, expectedDay, expectedSnapshot) {
   if (!globalThis.crypto?.subtle) {
     throw new Error('当前浏览器环境不支持 Web Crypto API，请改用离线 CLI 验证');
   }
@@ -130,9 +140,14 @@ export async function verifyProofInBrowser(proof, rawKeyInput, expectedDay, expe
   if (expectedDay && decoded.day !== expectedDay) {
     throw new Error(`签名日期不匹配：载荷为 ${decoded.day}，预期 ${expectedDay}`);
   }
-  if (Array.isArray(expectedRows)) {
+  if (expectedSnapshot) {
+    const fields = ['status', 'groups', 'rounds', 'seed_count', 'aggregation', 'seeds', 'manifest'];
+    if (!fields.every((field) => sameJson(decoded[field], expectedSnapshot[field]))) {
+      throw new Error('签名载荷中的榜单参数、种子或评测清单与页面当前展示数据不一致');
+    }
+    const expectedRows = expectedSnapshot.rows;
     const signedRows = Array.isArray(decoded.rows) ? decoded.rows : [];
-    const same = signedRows.length === expectedRows.length && signedRows.every((r, idx) => {
+    const same = Array.isArray(expectedRows) && signedRows.length === expectedRows.length && signedRows.every((r, idx) => {
       const e = expectedRows[idx];
       return e && r.group === e.group && r.rank === e.rank && r.score === e.score
         && (r.name ?? null) === (e.name ?? null)

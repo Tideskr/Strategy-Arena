@@ -4,9 +4,11 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=arena
+User=arena-publish
+SupplementaryGroups=arena
 WorkingDirectory=/opt/strategy-arena
 EnvironmentFile=/etc/strategy-arena.env
+EnvironmentFile=/opt/strategy-arena/release.env
 EnvironmentFile=-/etc/strategy-arena-signing.env
 ExecStart=/usr/bin/python3.12 -m arena.scheduler tick
 TimeoutStartSec=55s

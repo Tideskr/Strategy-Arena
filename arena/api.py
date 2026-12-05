@@ -2,9 +2,11 @@
 from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import sys
 import threading
 import time
@@ -14,6 +16,7 @@ from .sandbox import MAX_SOURCE, Rejected, SandboxUnavailable, preflight, valida
 from .store import EstimateConflict, InviteConflict, Store, dump
 
 STATIC=Path(__file__).with_name('static')
+LOG=logging.getLogger(__name__)
 class Limiter:
     def __init__(self):
         self.lock=threading.Lock()
@@ -190,10 +193,11 @@ class Handler(BaseHTTPRequestHandler):
             db.cleanup()
             return self.response(200,{'ok':True})
         if post and path=='/api/estimate':
-            if doc()!={}:
+            body=doc()
+            if set(body)!={'version'} or type(body['version']) is not int or not 1<=body['version']<2**63:
                 raise ValueError()
             try:
-                return self.response(202,db.request_estimate(team))
+                return self.response(202,db.request_estimate(team,expected_version=body['version']))
             except EstimateConflict as e:
                 raise HTTPError(409,str(e)) from None
         if post and path=='/api/strategy':
@@ -222,8 +226,11 @@ class Handler(BaseHTTPRequestHandler):
             self.response(404,{'error':'版本不存在'})
         except (ValueError,OverflowError):
             self.response(400,{'error':'请求格式错误'})
-        except SandboxUnavailable:
-            self.response(503,{'error':'隔离评测环境暂不可用'})
+        except SandboxUnavailable as e:
+            request_id=secrets.token_hex(12)
+            LOG.warning('%s',dump(dict(event='sandbox_unavailable',request_id=request_id,
+                                       phase=e.phase,guest=e.guest_name)))
+            self.response(503,{'error':'隔离评测环境暂不可用','request_id':request_id})
         except (TimeoutError,BrokenPipeError,ConnectionResetError):
             return
         except Exception as exc:

@@ -35,11 +35,14 @@ const state = {
   snapshot: null,
   availableDays: [],
   selectedDay: null,
+  targetDay: undefined,
   sortKey: 'rank',
   sortDir: 'asc',
   searchQuery: '',
   pinnedGroup: loadPinnedGroup(),
   requestSeq: 0,
+  loading: false,
+  verifySeq: 0,
   clockOffsetMs: 0,
 };
 
@@ -211,6 +214,7 @@ function renderSnapshot(snapshot) {
 }
 
 function renderFetchError(message) {
+  state.verifySeq += 1;
   $('status-badge').className = 'badge badge-dot badge-lg status-error';
   $('status-text').textContent = '暂不可用';
   $('status-sub').textContent = '数据同步失败';
@@ -226,12 +230,15 @@ function renderFetchError(message) {
 
 /* ---------- Data ---------- */
 async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
+  if (!silent) state.targetDay = day;
   const seq = ++state.requestSeq;
+  state.loading = true;
   const refresh = $('refresh-btn');
   if (!silent) refresh.classList.add('is-busy');
   try {
     const endpoint = day ? `/api/league?day=${encodeURIComponent(day)}` : '/api/league';
     const res = await fetch(endpoint, { credentials: 'omit' });
+    if (seq !== state.requestSeq) return false;
     syncClockFromResponse(res);
     if (!res.ok) {
       let message = `服务返回状态码 ${res.status}`;
@@ -247,6 +254,7 @@ async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
     const data = await res.json();
     if (seq !== state.requestSeq) return false;
     renderSnapshot(data);
+    if (data.day === data.today) state.targetDay = undefined;
     if (updateUrl) syncDayToUrl(data.day, data.today);
     return true;
   } catch (err) {
@@ -254,37 +262,36 @@ async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
     if (!silent || !state.snapshot) renderFetchError(err.message);
     return false;
   } finally {
-    if (seq === state.requestSeq) refresh.classList.remove('is-busy');
+    if (seq === state.requestSeq) {
+      state.loading = false;
+      refresh.classList.remove('is-busy');
+    }
   }
 }
 
-function currentTarget() {
-  return state.snapshot && state.selectedDay !== state.snapshot.today ? state.selectedDay : undefined;
-}
-
 function shouldAutoRefresh() {
-  if (document.hidden) return false;
+  if (document.hidden || state.loading) return false;
   if (!state.snapshot) return true;
   // Archived days are final; only the live day changes.
-  return state.snapshot.day === state.snapshot.today;
+  return state.targetDay === undefined || state.targetDay === state.snapshot.today;
 }
 
 /* ---------- Events ---------- */
 function bindEvents() {
   $('day-select').addEventListener('change', (e) => loadLeague(e.target.value));
   $('prev-day').addEventListener('click', () => {
-    const idx = state.availableDays.indexOf(state.selectedDay);
+    const idx = state.availableDays.indexOf(state.targetDay ?? state.selectedDay);
     if (idx >= 0 && idx < state.availableDays.length - 1) loadLeague(state.availableDays[idx + 1]);
   });
   $('next-day').addEventListener('click', () => {
-    const idx = state.availableDays.indexOf(state.selectedDay);
+    const idx = state.availableDays.indexOf(state.targetDay ?? state.selectedDay);
     if (idx > 0) loadLeague(state.availableDays[idx - 1]);
   });
   $('today-btn').addEventListener('click', () => loadLeague(undefined));
   $('refresh-btn').addEventListener('click', async () => {
-    if (await loadLeague(currentTarget())) toast('已刷新联赛数据');
+    if (await loadLeague(state.targetDay)) toast('已刷新联赛数据');
   });
-  $('state-retry').addEventListener('click', () => loadLeague(state.selectedDay || readDayFromUrl() || undefined));
+  $('state-retry').addEventListener('click', () => loadLeague(state.targetDay));
 
   $('group-search').addEventListener('input', (e) => {
     state.searchQuery = e.target.value;
@@ -314,21 +321,26 @@ function bindEvents() {
     if (cmd) copyText(cmd, '已复制验签命令');
   });
   $('run-verify-btn').addEventListener('click', async () => {
+    const snapshot = state.snapshot;
+    if (!snapshot?.proof) return;
+    const seq = ++state.verifySeq;
     const out = $('verify-result');
     out.className = 'verify-result';
     out.textContent = '正在核验…';
     try {
-      const res = await verifyProofInBrowser(state.snapshot?.proof, $('pubkey-input').value, state.snapshot?.day, state.snapshot?.rows);
+      const res = await verifyProofInBrowser(snapshot.proof, $('pubkey-input').value, snapshot.day, snapshot);
+      if (snapshot !== state.snapshot || seq !== state.verifySeq) return;
       out.className = 'verify-result verify-ok';
-      out.textContent = `✓ 验证通过（与页面榜单一致）：${res.day} · ${res.groups} 组 · key ${res.keyId.slice(0, 12)}…`;
+      out.textContent = `✓ 签名有效，榜单及评测清单一致：${res.day} · ${res.groups} 组 · key ${res.keyId.slice(0, 12)}…`;
     } catch (err) {
+      if (snapshot !== state.snapshot || seq !== state.verifySeq) return;
       out.className = 'verify-result verify-fail';
       out.textContent = `✕ ${err.message}`;
     }
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && shouldAutoRefresh()) loadLeague(currentTarget(), { updateUrl: false, silent: true });
+    if (shouldAutoRefresh()) loadLeague(state.targetDay, { updateUrl: false, silent: true });
   });
 }
 
@@ -338,5 +350,5 @@ updateClock();
 window.setInterval(updateClock, 1000);
 loadLeague(readDayFromUrl() || undefined, { updateUrl: false });
 window.setInterval(() => {
-  if (shouldAutoRefresh()) loadLeague(currentTarget(), { updateUrl: false, silent: true });
+  if (shouldAutoRefresh()) loadLeague(state.targetDay, { updateUrl: false, silent: true });
 }, 60_000);

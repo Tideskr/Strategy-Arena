@@ -192,7 +192,7 @@ class AdminTests(unittest.TestCase):
         self.assertIsNone(team_row['version'])
         self.assertIsNone(team_row['version_seq'])
 
-        # Zero-error participating team: errors is None before 08:00 and {} at/after 08:00.
+        # Zero-error participating teams see {} only after public acceptance and the release time.
         with patch('arena.store.now', return_value=boundary - 1):
             self.store.submit(55, EXAMPLES['allc'])
             self.store.enroll(self.store.invite(56))
@@ -204,6 +204,9 @@ class AdminTests(unittest.TestCase):
         with patch('arena.store.now', return_value=cutoff(day, 7)):
             self.assertIsNone(self.store.console(55)['errors'])
         with patch('arena.store.now', return_value=cutoff(day, 8)):
+            self.assertIsNone(self.store.console(55)['errors'])
+            with self.store.tx(True) as db:
+                db.execute('UPDATE runs SET published=1 WHERE day=?', (day,))
             self.assertEqual(self.store.console(55)['errors'], {})
             self.assertEqual(self.store.admin_overview()['runs'][0]['ref_error_count'], 2)
 
@@ -216,19 +219,20 @@ class AdminTests(unittest.TestCase):
 
         # Estimate endpoint: 409 before 08:00, 202 after 08:00, 409 on duplicate request same day.
         tok55 = {'Authorization': 'Bearer ' + enrolled['token'], 'X-Real-IP': '198.51.100.20'}
+        estimate_request = {'version': self.store.console(55)['current']}
         with self.store.tx(True) as db:
             db.execute("UPDATE runs SET result=? WHERE day=?",
                        (json.dumps({'rows': [{'group': 55, 'score': 10, 'rank': 1}, {'group': 56, 'score': 5, 'rank': 2}],
                                     'errors': {'55': {}, '56': {}}}), day))
         with patch('arena.store.now', return_value=cutoff(day, 7)):
-            self.assertEqual(self.request('/api/estimate', {}, **tok55)[0], 409)
+            self.assertEqual(self.request('/api/estimate', estimate_request, **tok55)[0], 409)
         with patch('arena.store.now', return_value=cutoff(day, 9)):
-            code, raw = self.request('/api/estimate', {}, **tok55)
+            code, raw = self.request('/api/estimate', estimate_request, **tok55)
             self.assertEqual(code, 202)
             est = json.loads(raw)
             self.assertEqual(est['record']['status'], 'queued')
             self.assertEqual(est['record']['mode'], 'exact')
-            self.assertEqual(self.request('/api/estimate', {}, **tok55)[0], 409)
+            self.assertEqual(self.request('/api/estimate', estimate_request, **tok55)[0], 409)
             code, me_raw = self.request('/api/me', **tok55)
             self.assertEqual(code, 200)
             self.assertEqual(json.loads(me_raw)['estimate']['record']['status'], 'queued')

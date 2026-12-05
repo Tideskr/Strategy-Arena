@@ -16,11 +16,12 @@
 
 ### 1.2 生成并隔离 Ed25519 签名密钥
 
-在可信主机上以发布服务账号身份创建受限目录 `/etc/strategy-arena`（仅属主可读），生成私钥并导出公钥：
+在可信主机上创建 `/etc/strategy-arena`（`root:arena`、`0750`）。生成私钥并将其设为 `arena-publish:arena-publish`、`0600`，通过发布账号导出公钥：
 
 ```sh
 (umask 077; openssl genpkey -algorithm Ed25519 -out /etc/strategy-arena/standings-ed25519.pem)
-python -m arena.signing public-key /etc/strategy-arena/standings-ed25519.pem > arena-public-key.json
+chown arena-publish:arena-publish /etc/strategy-arena/standings-ed25519.pem
+runuser -u arena-publish -- python -m arena.signing public-key /etc/strategy-arena/standings-ed25519.pem > arena-public-key.json
 ```
 
 - 通过独立可信渠道向参与者公布 **公钥 JSON 及 `key_id` 指纹**。
@@ -70,9 +71,10 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 ## 3. 可信服务运行、守护与容量配置
 
 1. **安装代码与环境变量**：
-   - 将发布提交部署至只读目录 `/opt/strategy-arena`，创建专用服务账号 `arena` 与仅属主可访问的数据目录 `/var/lib/strategy-arena`。
-   - 参照 [.env.example](../.env.example) 创建权限 `0600` 的 `/etc/strategy-arena.env`（配置私库路径、固定镜像摘要、发布提交 SHA、Worker HTTPS 域名及同步令牌）。**生产环境严禁设置 `ARENA_DEMO=1`**。
-   - 仓库提供的 systemd 单元仅向发布定时任务授予签名环境文件读权限，API 与评测 worker 进程不读取签名私钥。
+   - 创建系统账号 `arena` 和 `arena-publish`，各自使用同名主组。发布单元的补充组 `arena` 用于访问私库和冻结时读取参考策略。如配置参考策略文件，设置 `arena:arena` 和 `0640`。
+   - 将发布提交部署至仅 root 可写的 `/opt/strategy-arena`。将固定镜像记录为 `ARENA_SANDBOX_IMAGE=sha256:…`，提交 SHA 记录为 `ARENA_REVISION=…`，写入该发布目录下仅 root 可写且服务账号可读的 `release.env`。
+   - 参照 [.env.example](../.env.example) 创建仅 root 可读的 `/etc/strategy-arena.env`，禁止在生产设 `ARENA_DEMO=1`。将 `/var/lib/strategy-arena` 设为 `arena:arena` 和 `2770`，SQLite 主文件及已有 WAL/SHM 设为 `arena:arena` 和 `0660`。新库需先创建空文件并设好权限。已有 `.tick.lock` 归 `arena-publish` 所有，`.work.lock` 归 `arena` 所有，各自使用 `0600`。
+   - API 和评测账号 `arena` 通过限定命令管理 Arena 来宾。安装 `deploy/strategy-arena-docker` 到 `/usr/local/sbin/strategy-arena-docker`（`root:root`、`0755`），将 `deploy/sandbox-bin/docker` 设为可执行，并用 `visudo -cf` 检查 `deploy/strategy-arena-docker.sudoers` 后安装到 `/etc/sudoers.d/strategy-arena-docker`（`root:root`、`0440`）。移除 `arena` 的 `docker` 组权限。发布账号不需要任何 Docker 权限。
 2. **启用 systemd 服务与反向代理**：
    - 安装 [deploy/](../deploy/) 下的 systemd 单元并核对 Python 路径：启动 `strategy-arena-api.service`，启用 `strategy-arena-tick.timer`（每分钟第 0 秒执行冻结与发布同步）和 `strategy-arena-worker.timer`（第 15 秒独立执行/恢复评测）。
    - 参照 [deploy/nginx.example.conf](../deploy/nginx.example.conf) 配置可信 TLS 网关、36 KiB 请求体上限、速率/并发限制与缓冲，确保日志不记录 `Authorization` 头、请求体或源码内容。
@@ -99,8 +101,10 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 在目标可信主机上，使用**实际评测服务账号**执行生产自检（无需提交策略或启动联赛）：
 
 ```sh
-image=$(docker image inspect --format '{{.Id}}' strategy-arena-guest)
-ARENA_SANDBOX_IMAGE="$image" python -m arena.sandbox_check
+cd /opt/strategy-arena
+image=$(sed -n 's/^ARENA_SANDBOX_IMAGE=//p' release.env)
+runuser -u arena -- env PATH="$PWD/deploy/sandbox-bin:/usr/bin:/bin" \
+  ARENA_SANDBOX_IMAGE="$image" python3.12 -m arena.sandbox_check
 # 追加 --json 可输出结构化 code、stage、message、exit_code
 ```
 
@@ -116,7 +120,7 @@ ARENA_SANDBOX_IMAGE="$image" python -m arena.sandbox_check
 
 ### 完整上线闸门清单
 
-- 在目标主机执行实机沙箱隔离测试：`ARENA_RUNSC_TESTS=1 python -m unittest tests.test_runsc -v`
+- 由有直接 Docker 管理权限的运维账号执行实机沙箱隔离测试：`ARENA_RUNSC_TESTS=1 python -m unittest tests.test_runsc -v`
 - 执行实机 `runsc` 基准压测：`python -m tests.benchmark --mode runsc --profile mixed --groups 47 --rounds 8 --seeds 5 --parallel 1`
 - 使用合规慢策略样本评估窗口余量，并演练主机重启、备份恢复与孤儿容器处置流程
 - 确认 TLS、速率限制、独立渠道公钥分发及课程组正式许可

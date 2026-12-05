@@ -89,6 +89,9 @@ class Engine(unittest.TestCase):
         self.assertEqual(with_ref['ref_errors'],{1:{'exception':3},2:{},20000:{}})
         resumed=run([1,2,10000,20000],fn,99,cfg,saved[0],ref_id=20000)
         self.assertEqual(with_ref,resumed)
+        legacy=next(frame for frame in saved if frame['next_round']==1 and frame['next_match']==0)
+        self.assertNotIn('next_ref_match',legacy)
+        self.assertEqual(with_ref,run([1,2,10000,20000],fn,99,cfg,legacy,ref_id=20000))
         # Reference-side errors are also captured under ref_id (capped at error_limit=3).
         ref_err=run([1,2,20000],lambda i,a,s: ('c','timeout') if i==20000 and a[0]==0 and a[1]<2 else ('c',None),7,cfg,ref_id=20000)
         self.assertEqual(ref_err['ref_errors'][20000],{'timeout':3})
@@ -182,3 +185,20 @@ class Engine(unittest.TestCase):
         est_after=estimate_seed(4,roster24,swapped,999,cfg_imm,base['round_snapshots'])
         rel_err=abs(est_after['score']-true_after['scores'][4])/max(1,abs(true_after['scores'][4]))
         self.assertLess(rel_err,0.08)
+
+    def test_estimate_keeps_expired_matches_out_of_frozen_opponent_history(self):
+        cfg=config_of({'rounds':2,'mask':0,'history':'round','schedule':'sorted'})
+        roster=list(range(1,25))
+
+        def decide(group,args,seed):
+            if group!=1:
+                return 'c',None
+            betrayed=args[0]==0 or any('b' in row for row in args[8])
+            return ('b' if betrayed else 'c'),None
+
+        full=run(roster,decide,0,cfg,record_snapshots=True)
+        snapshots=full['round_snapshots']
+        for opponent in roster[1:]:
+            self.assertFalse(any(entry[0]==1 for entry in snapshots['1'][str(opponent)]))
+        estimate=estimate_seed(1,roster,decide,0,cfg,snapshots)
+        self.assertEqual(estimate['score'],full['scores'][1])

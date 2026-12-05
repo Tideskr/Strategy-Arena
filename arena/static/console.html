@@ -95,9 +95,7 @@
       </aside>
     </section>
 
-    <!-- ================= Workspace ================= -->
-    <div id="workspace-view" class="workspace" hidden>
-      <section id="new-token-banner" class="card token-banner" aria-labelledby="token-banner-title" hidden>
+    <section id="new-token-banner" class="card token-banner" aria-labelledby="token-banner-title" hidden>
         <div class="token-banner-head">
           <span class="dialog-icon is-warn" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg>
@@ -118,8 +116,15 @@
           <label class="check"><input id="issued-ack" type="checkbox"> 我已把令牌保存到安全的位置</label>
           <button id="dismiss-issued-btn" class="btn btn-secondary btn-sm" type="button" disabled>完成</button>
         </div>
-      </section>
+    </section>
 
+    <section id="issued-profile" class="card card-body" aria-label="加载小组资料" hidden>
+      <p id="issued-profile-status" role="status"></p>
+      <button id="retry-issued-profile" class="btn btn-secondary btn-sm" type="button">重新加载控制台</button>
+    </section>
+
+    <!-- ================= Workspace ================= -->
+    <div id="workspace-view" class="workspace" hidden>
       <section class="ws-head" aria-label="小组概况">
         <div class="ws-identity">
           <span id="team-avatar" class="ws-avatar" aria-hidden="true">—</span>

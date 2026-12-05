@@ -1,0 +1,46 @@
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from arena.store import Store
+
+
+@unittest.skipUnless(os.name=='posix','POSIX ownership and permissions')
+class StorePermissions(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'arena.sqlite3'
+
+    def test_private_mode_remains_owner_only(self):
+        with patch.dict(os.environ,{'ARENA_DB_GROUP':''}):
+            Store(self.path)
+            self.assertEqual(stat.S_IMODE(self.path.stat().st_mode),0o600)
+            self.path.chmod(0o660)
+            with self.assertRaisesRegex(RuntimeError,'owner-only'):
+                Store(self.path)
+
+    def test_shared_database_requires_explicit_group_and_restricted_mode(self):
+        import grp
+        self.path.touch()
+        gid = self.path.stat().st_gid
+        group = grp.getgrgid(gid).gr_name
+        other_group = next(g.gr_name for g in grp.getgrall() if g.gr_gid!=gid)
+        self.path.chmod(0o660)
+        with patch.dict(os.environ,{'ARENA_DB_GROUP':other_group}):
+            with self.assertRaisesRegex(RuntimeError,'shared database'):
+                Store(self.path)
+        with patch.dict(os.environ,{'ARENA_DB_GROUP':group}):
+            with Store(self.path).tx(True) as db:
+                db.execute('INSERT INTO teams(id) VALUES(1)')
+                for suffix in ('-wal','-shm'):
+                    metadata = Path(str(self.path)+suffix).stat()
+                    self.assertEqual(stat.S_IMODE(metadata.st_mode),0o660)
+                    self.assertEqual(metadata.st_gid,gid)
+            for mode in (0o661,0o670):
+                self.path.chmod(mode)
+                with self.assertRaisesRegex(RuntimeError,'shared database'):
+                    Store(self.path)

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import time
 
 SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
@@ -29,6 +30,9 @@ def digest(data):
 
 def dump(data):
     return json.dumps(data,ensure_ascii=False,separators=(',',':'),sort_keys=True)
+
+def _published_result_available(run, day, at):
+    return bool(run and run['status']=='ready' and run['published'] and run['result'] and at>=cutoff(day,8))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS teams(id INTEGER PRIMARY KEY, token TEXT UNIQUE, invite TEXT UNIQUE);
@@ -60,11 +64,22 @@ class EstimateConflict(ValueError):
 class Store:
     def __init__(self,path):
         self.path=Path(path)
-        self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-        fd=os.open(self.path,os.O_CREAT|os.O_RDWR,0o600)
-        os.close(fd)
-        if self.path.stat().st_mode & 0o077:
-            raise RuntimeError('private database must be owner-only')
+        group=os.environ.get('ARENA_DB_GROUP')
+        if group:
+            import grp
+            try:
+                gid=grp.getgrnam(group).gr_gid
+            except KeyError:
+                raise RuntimeError('ARENA_DB_GROUP must name an existing group') from None
+            metadata=self.path.stat()
+            if metadata.st_gid!=gid or stat.S_IMODE(metadata.st_mode)!=0o660:
+                raise RuntimeError('shared database must have mode 0660 and group ARENA_DB_GROUP')
+        else:
+            self.path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+            fd=os.open(self.path,os.O_CREAT|os.O_RDWR,0o600)
+            os.close(fd)
+            if self.path.stat().st_mode & 0o077:
+                raise RuntimeError('private database must be owner-only')
         with self.tx() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(SCHEMA)
@@ -180,9 +195,11 @@ class Store:
             db.execute('DELETE FROM estimates WHERE team=?',(team,))
     def _estimate_state(self,db,team,ts):
         today=day_at(ts)
+        run_row=db.execute('SELECT manifest,status,result,published FROM runs WHERE day=?',(today,)).fetchone()
+        released=_published_result_available(run_row,today,ts)
         rec=db.execute('SELECT * FROM estimates WHERE day=? AND team=?',(today,team)).fetchone()
         record=None
-        if rec:
+        if rec and released:
             vseq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,rec['version'])).fetchone()[0]
             qpos=0
             if rec['status']=='queued':
@@ -193,19 +210,18 @@ class Store:
                         created=rec['created'],finished=rec['finished'],queue_position=qpos,
                         result=json.loads(rec['result']) if rec['result'] else None,error=rec['error'])
         active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
-        current=db.execute("""SELECT s.version FROM selected s JOIN versions v ON v.id=s.version
-            WHERE s.team=? AND v.code IS NOT NULL ORDER BY s.at DESC,s.seq DESC LIMIT 1""",(team,)).fetchone()
-        current_id=current[0] if current else None
-        run_row=db.execute('SELECT manifest,status,result FROM runs WHERE day=?',(today,)).fetchone()
+        current=db.execute("""SELECT s.version,v.code IS NOT NULL AS available FROM selected s
+            JOIN versions v ON v.id=s.version WHERE s.team=? ORDER BY s.at DESC,s.seq DESC LIMIT 1""",(team,)).fetchone()
+        current_id=current['version'] if current and current['available'] else None
         available,reason,mode=False,None,None
-        if rec and rec['status'] in ('queued','running','ready'):
+        if record and rec['status'] in ('queued','running','ready'):
             reason='今日估榜名额已使用（每组每日限 1 次）'
         elif not (active and active[0]):
             reason='已暂停参赛，恢复参赛后可使用估榜'
         elif current_id is None:
             reason='请先提交一份通过验证的策略'
-        elif not (run_row and run_row['status']=='ready' and run_row['result'] and ts>=cutoff(today,8)):
-            reason='今日正式榜单尚未公布，08:00 公布后开放估榜'
+        elif not released:
+            reason='今日正式榜单尚未公布，公布后开放估榜'
         elif ts>=cutoff(today,23)+ESTIMATE_CLOSE_OFFSET:
             reason='今日估榜已于北京时间 23:30 截止，明日 08:00 后开放'
         else:
@@ -228,11 +244,13 @@ class Store:
                         reason='今日场次未记录分轮快照，明日 08:00 后可用'
         info=dict(day=today,available=available,reason=reason,mode=mode,window='08:00–23:30',record=record)
         return info,current_id,mode
-    def request_estimate(self,team,at=None):
-        ts=now() if at is None else at
+    def request_estimate(self,team,at=None,*,expected_version=None):
         with self.tx(True) as db:
+            ts=now() if at is None else at
             self.assert_live(db,team)
             info,version_id,mode=self._estimate_state(db,team,ts)
+            if expected_version is not None and expected_version!=version_id:
+                raise EstimateConflict('下次冻结版本已更改，请刷新后重新确认估榜版本')
             if not info['available']:
                 raise EstimateConflict(info['reason'] or '当前暂不可使用估榜')
             db.execute("""
@@ -248,31 +266,37 @@ class Store:
     def console(self,team):
         ts=now()
         with self.tx() as db:
+            db.execute('BEGIN')
             self.assert_live(db,team)
             name=db.execute('SELECT name FROM team_names WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
-            current=db.execute('SELECT version FROM selected WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
+            current=db.execute("""SELECT s.version,v.hash FROM selected s JOIN versions v ON v.id=s.version
+                WHERE s.team=? ORDER BY s.at DESC,s.seq DESC LIMIT 1""",(team,)).fetchone()
+            current_id=current['version'] if current else None
+            current_hash=current['hash'] if current else None
             versions=[dict(x) for x in db.execute("""
                 SELECT id, seq, sha256, created FROM (
-                    SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS seq, hash AS sha256, created, code
-                      FROM versions WHERE team=?
-                ) WHERE code IS NOT NULL ORDER BY id DESC LIMIT 100
-            """,(team,))]
+                    SELECT id, seq, sha256, created FROM (
+                        SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS seq,
+                               hash AS sha256, created, code IS NOT NULL AS available
+                          FROM versions WHERE team=?
+                    ) WHERE available ORDER BY (id=?) DESC,id DESC LIMIT 100
+                ) ORDER BY id DESC
+            """,(team,current_id))]
             events=[dict(x) for x in db.execute('SELECT at,status FROM events WHERE team=? ORDER BY id DESC LIMIT 20',(team,))]
             today=day_at(ts)
-            r=db.execute('SELECT manifest,result FROM runs WHERE day=?',(today,)).fetchone()
+            r=db.execute('SELECT manifest,status,result,published FROM runs WHERE day=?',(today,)).fetchone()
             group=str(team)
             frozen=json.loads(r['manifest'])['players'].get(group) if r else None
             if frozen and 'version' in frozen:
                 fseq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,frozen['version'])).fetchone()[0]
                 frozen=dict(frozen,seq=fseq)
-            current_id=current[0] if current else None
             current_seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,current_id)).fetchone()[0] if current_id is not None else None
-            released=bool(r and r['result'] and frozen is not None and ts>=cutoff(today,8))
+            released=frozen is not None and _published_result_available(r,today,ts)
             report=json.loads(r['result'])['errors'].get(group,{}) if released else None
             estimate,_,_=self._estimate_state(db,team,ts)
             return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),
-                        current=current_id,current_seq=current_seq,
+                        current=current_id,current_seq=current_seq,current_sha256=current_hash,
                         versions=versions,events=events,frozen=frozen,errors=report,estimate=estimate)
     def freeze(self,day,config,revision,at=None):
         from .sandbox import EXAMPLES
