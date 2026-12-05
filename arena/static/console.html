@@ -172,42 +172,65 @@
             <div class="card-head">
               <div>
                 <h2 id="upload-heading" class="card-title">提交新版本</h2>
-                <p class="card-sub">上传单个 Python 文件，通过沙箱验证后自动成为下次冻结版本。</p>
+                <p class="card-sub">上传单个 Python 文件或直接粘贴代码，通过沙箱验证后自动成为下次冻结版本。</p>
               </div>
               <span class="badge badge-outline">≤ 32 KiB · UTF-8</span>
             </div>
             <div class="card-body stack">
-              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入 Python 策略文件">
-                <input id="file-input" class="sr-only" type="file" accept=".py,text/x-python,text/plain" tabindex="-1">
-                <span class="dz-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-                </span>
-                <p class="dz-title"><strong>点击选择</strong>或把 <code class="inline">.py</code> 文件拖到这里</p>
-                <p class="dz-sub">只上传原始 UTF-8 字节 · 每分钟最多提交 4 次</p>
+              <div class="seg upload-seg" role="tablist" aria-label="提交方式">
+                <button id="tab-upload-file" type="button" role="tab" aria-selected="true" aria-controls="panel-upload-file">上传文件</button>
+                <button id="tab-upload-paste" type="button" role="tab" aria-selected="false" aria-controls="panel-upload-paste" tabindex="-1">粘贴代码</button>
               </div>
 
-              <div id="file-preview-box" class="file-card" hidden>
-                <div class="file-head">
-                  <span class="file-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 13.5L8 15l1.5 1.5M14.5 13.5L16 15l-1.5 1.5"/></svg>
+              <div id="panel-upload-file" role="tabpanel" aria-labelledby="tab-upload-file">
+                <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="选择或拖入 Python 策略文件">
+                  <input id="file-input" class="sr-only" type="file" accept=".py,text/x-python,text/plain" tabindex="-1">
+                  <span class="dz-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
                   </span>
-                  <div class="file-meta">
-                    <strong id="file-name" class="truncate">—</strong>
-                    <span id="file-size-text" class="num">—</span>
-                  </div>
-                  <button id="clear-file-btn" class="icon-btn" type="button" aria-label="移除所选文件" title="移除">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                  </button>
+                  <p class="dz-title"><strong>点击选择</strong>或把 <code class="inline">.py</code> 文件拖到这里</p>
+                  <p class="dz-sub">只上传原始 UTF-8 字节 · 每分钟最多提交 4 次</p>
                 </div>
-                <div id="size-meter" class="meter" aria-hidden="true"><span></span></div>
+
+                <div id="file-preview-box" class="file-card" hidden>
+                  <div class="file-head">
+                    <span class="file-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9.5 13.5L8 15l1.5 1.5M14.5 13.5L16 15l-1.5 1.5"/></svg>
+                    </span>
+                    <div class="file-meta">
+                      <strong id="file-name" class="truncate">—</strong>
+                      <span id="file-size-text" class="num">—</span>
+                    </div>
+                    <button id="clear-file-btn" class="icon-btn" type="button" aria-label="移除所选文件" title="移除">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                  <div id="size-meter" class="meter" aria-hidden="true"><span></span></div>
+                  <dl class="kv file-checks">
+                    <dt>UTF-8 编码</dt><dd id="check-utf8">—</dd>
+                    <dt>本地 SHA-256</dt><dd><code id="check-sha256" class="hash">计算中…</code></dd>
+                  </dl>
+                  <details id="code-preview-details" class="disclosure code-preview">
+                    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>预览文件内容</summary>
+                    <pre><code id="code-preview-text"></code></pre>
+                  </details>
+                </div>
+              </div>
+
+              <div id="panel-upload-paste" class="paste-box" role="tabpanel" aria-labelledby="tab-upload-paste" hidden>
+                <div class="paste-head">
+                  <label class="label" for="code-paste-input">Python 策略源码</label>
+                  <div class="paste-head-meta">
+                    <span id="paste-size-text" class="num">0 / 32,768 字节</span>
+                    <button id="clear-paste-btn" class="btn btn-ghost btn-xs" type="button" disabled>清空</button>
+                  </div>
+                </div>
+                <textarea id="code-paste-input" class="code-editor" rows="11" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="def strategy(*args):&#10;    return &quot;c&quot;"></textarea>
+                <div id="paste-size-meter" class="meter" aria-hidden="true"><span></span></div>
                 <dl class="kv file-checks">
-                  <dt>UTF-8 编码</dt><dd id="check-utf8">—</dd>
-                  <dt>本地 SHA-256</dt><dd><code id="check-sha256" class="hash">计算中…</code></dd>
+                  <dt>UTF-8 编码</dt><dd id="paste-check-utf8">—</dd>
+                  <dt>本地 SHA-256</dt><dd><code id="paste-check-sha256" class="hash">—</code></dd>
                 </dl>
-                <details id="code-preview-details" class="disclosure code-preview">
-                  <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>预览文件内容</summary>
-                  <pre><code id="code-preview-text"></code></pre>
-                </details>
               </div>
 
               <div class="submit-row">

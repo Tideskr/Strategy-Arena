@@ -32,10 +32,18 @@ const fullFormatter = { format: (ms) => { const p = bjParts(ms); return `${p.y}/
 const session = {
   token: '',
   profile: null,
+  uploadMode: 'file',
   selectedFile: null,
   selectedBytes: null,
   selectedSha256: null,
   selectedUtf8Ok: false,
+  selectedHint: '请先选择 .py 文件',
+  pasteText: '',
+  pasteBytes: null,
+  pasteSha256: null,
+  pasteHint: '请先粘贴 Python 策略代码',
+  pasteSeq: 0,
+  pasteHashTimer: 0,
   issuedPending: false,
   issuedVisible: true,
   clockOffsetMs: 0,
@@ -242,6 +250,8 @@ function signOut(notice = '已退出登录，访问令牌已从页面内存清�
   session.profile = null;
   session.issuedPending = false;
   clearSelectedFile();
+  clearPastedCode();
+  setUploadMode('file');
   $('token-input').value = '';
   $('invite-input').value = '';
   $('team-name-input').value = '';
@@ -408,19 +418,194 @@ async function refreshProfile({ silent = false } = {}) {
   return data;
 }
 
-/* ---------- File selection & local pre-check ---------- */
+/* ---------- File selection, paste editor & local pre-check ---------- */
+const utf8Encoder = new TextEncoder();
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function buildPrecheckHint(decodedText, size, utf8Ok, { emptyMsg, oversizeMsg }) {
+  if (!size) return emptyMsg;
+  if (size > MAX_BYTES) return oversizeMsg;
+  if (!utf8Ok) return '请将文件另存为 UTF-8 编码';
+  const warnings = [];
+  if (decodedText) {
+    if (!/\bdef\s+strategy\s*\(/.test(decodedText)) warnings.push('未检测到 def strategy(...) 入口定义');
+    if (/^[ \t]*(?:global|nonlocal)\s+/m.test(decodedText)) warnings.push('检测到 global/nonlocal 语句（课程规则禁止）');
+  }
+  return warnings.length
+    ? `提示：${warnings.join('；')}（仍可尝试提交由沙箱最终判定）`
+    : '本地预检通过，可以提交到沙箱验证';
+}
+
+function activeSubmission() {
+  if (session.uploadMode === 'paste') {
+    const bytes = session.pasteBytes;
+    const ready = Boolean(bytes && bytes.length > 0 && bytes.length <= MAX_BYTES);
+    return {
+      mode: 'paste',
+      ready,
+      bytes,
+      sha256: session.pasteSha256,
+      hasContent: session.pasteText.length > 0,
+      hint: session.pasteHint,
+    };
+  }
+  const bytes = session.selectedBytes;
+  const ready = Boolean(session.selectedFile && bytes && session.selectedUtf8Ok && bytes.length > 0 && bytes.length <= MAX_BYTES);
+  return {
+    mode: 'file',
+    ready,
+    bytes,
+    sha256: session.selectedSha256,
+    hasContent: Boolean(session.selectedFile),
+    hint: session.selectedHint,
+  };
+}
+
+function syncSubmitControls() {
+  const sub = activeSubmission();
+  $('submit-strategy-btn').disabled = !sub.ready;
+  $('submit-hint').textContent = sub.hint;
+}
+
+function setUploadMode(mode) {
+  session.uploadMode = mode === 'paste' ? 'paste' : 'file';
+  const isFile = session.uploadMode === 'file';
+  $('tab-upload-file').setAttribute('aria-selected', String(isFile));
+  $('tab-upload-file').tabIndex = isFile ? 0 : -1;
+  $('tab-upload-paste').setAttribute('aria-selected', String(!isFile));
+  $('tab-upload-paste').tabIndex = isFile ? -1 : 0;
+  $('panel-upload-file').hidden = !isFile;
+  $('panel-upload-paste').hidden = isFile;
+  syncSubmitControls();
+}
+
 function clearSelectedFile() {
   session.selectedFile = null;
   session.selectedBytes = null;
   session.selectedSha256 = null;
   session.selectedUtf8Ok = false;
+  session.selectedHint = '请先选择 .py 文件';
   $('file-input').value = '';
   $('file-preview-box').hidden = true;
   $('dropzone').hidden = false;
   $('code-preview-details').open = false;
   $('code-preview-text').textContent = '';
-  $('submit-strategy-btn').disabled = true;
-  $('submit-hint').textContent = '请先选择 .py 文件';
+  if (session.uploadMode === 'file') syncSubmitControls();
+}
+
+function clearPastedCode() {
+  if (session.pasteHashTimer) {
+    window.clearTimeout(session.pasteHashTimer);
+    session.pasteHashTimer = 0;
+  }
+  session.pasteSeq += 1;
+  session.pasteText = '';
+  session.pasteBytes = null;
+  session.pasteSha256 = null;
+  session.pasteHint = '请先粘贴 Python 策略代码';
+  $('code-paste-input').value = '';
+  $('paste-size-text').textContent = `0 / ${MAX_BYTES.toLocaleString('zh-CN')} 字节`;
+  const meter = $('paste-size-meter');
+  meter.style.setProperty('--p', '0');
+  meter.className = 'meter';
+  $('paste-check-utf8').textContent = '—';
+  $('paste-check-utf8').className = '';
+  $('paste-check-sha256').textContent = '—';
+  $('paste-check-sha256').title = '';
+  $('clear-paste-btn').disabled = true;
+  if (session.uploadMode === 'paste') syncSubmitControls();
+}
+
+function inspectPastedCode(rawText) {
+  if (session.pasteHashTimer) {
+    window.clearTimeout(session.pasteHashTimer);
+    session.pasteHashTimer = 0;
+  }
+  const seq = ++session.pasteSeq;
+  session.pasteText = rawText;
+  session.pasteSha256 = null;
+  $('submit-feedback').hidden = true;
+  $('clear-paste-btn').disabled = rawText.length === 0;
+
+  const meter = $('paste-size-meter');
+  const utf8El = $('paste-check-utf8');
+  const shaEl = $('paste-check-sha256');
+  shaEl.title = '';
+
+  if (!rawText.length) {
+    session.pasteBytes = null;
+    session.pasteHint = '请先粘贴 Python 策略代码';
+    $('paste-size-text').textContent = `0 / ${MAX_BYTES.toLocaleString('zh-CN')} 字节`;
+    meter.style.setProperty('--p', '0');
+    meter.className = 'meter';
+    utf8El.textContent = '—';
+    utf8El.className = '';
+    shaEl.textContent = '—';
+    syncSubmitControls();
+    return;
+  }
+
+  // Avoid encoding megabyte accidental pastes; UTF-8 byte length is always >= JS string length.
+  if (rawText.length > MAX_BYTES * 2) {
+    session.pasteBytes = null;
+    session.pasteHint = '代码超过 32 KiB 上限，请精简后再试';
+    $('paste-size-text').textContent = `> ${(MAX_BYTES * 2).toLocaleString('zh-CN')} / ${MAX_BYTES.toLocaleString('zh-CN')} 字节`;
+    meter.style.setProperty('--p', '1');
+    meter.className = 'meter is-bad';
+    utf8El.textContent = '— 已跳过（超过 32 KiB 上限）';
+    utf8El.className = 'muted';
+    shaEl.textContent = '—';
+    syncSubmitControls();
+    return;
+  }
+
+  const bytes = utf8Encoder.encode(rawText);
+  const size = bytes.length;
+  const sizeOk = size > 0 && size <= MAX_BYTES;
+  $('paste-size-text').textContent = `${size.toLocaleString('zh-CN')} / ${MAX_BYTES.toLocaleString('zh-CN')} 字节`;
+  meter.style.setProperty('--p', Math.min(1, size / MAX_BYTES).toFixed(4));
+  meter.className = `meter ${!sizeOk ? 'is-bad' : size > MAX_BYTES * 0.85 ? 'is-warn' : 'is-ok'}`;
+
+  if (!sizeOk) {
+    session.pasteBytes = null;
+    session.pasteHint = `超出 32 KiB 上限（${size.toLocaleString('zh-CN')} 字节）`;
+    utf8El.textContent = '— 已跳过（超过 32 KiB 上限）';
+    utf8El.className = 'muted';
+    shaEl.textContent = '—';
+    syncSubmitControls();
+    return;
+  }
+
+  session.pasteBytes = bytes;
+  utf8El.textContent = '✓ 合法';
+  utf8El.className = 'check-ok';
+  session.pasteHint = buildPrecheckHint(rawText, size, true, {
+    emptyMsg: '请先粘贴 Python 策略代码',
+    oversizeMsg: `超出 32 KiB 上限（${size.toLocaleString('zh-CN')} 字节）`,
+  });
+  syncSubmitControls();
+
+  if (globalThis.crypto?.subtle) {
+    shaEl.textContent = '计算中…';
+    session.pasteHashTimer = window.setTimeout(async () => {
+      session.pasteHashTimer = 0;
+      try {
+        const hex = await sha256Hex(bytes);
+        if (session.pasteSeq !== seq) return;
+        session.pasteSha256 = hex;
+        shaEl.textContent = shortHash(hex);
+        shaEl.title = hex;
+      } catch {
+        if (session.pasteSeq === seq) shaEl.textContent = '当前环境不可用';
+      }
+    }, 120);
+  } else {
+    shaEl.textContent = '仅在 HTTPS 下可用';
+  }
 }
 
 async function inspectSelectedFile(file) {
@@ -429,6 +614,7 @@ async function inspectSelectedFile(file) {
   session.selectedBytes = null;
   session.selectedSha256 = null;
   session.selectedUtf8Ok = false;
+  session.selectedHint = '正在读取文件…';
   $('submit-feedback').hidden = true;
 
   const size = file.size;
@@ -445,14 +631,15 @@ async function inspectSelectedFile(file) {
   const utf8El = $('check-utf8');
   const shaEl = $('check-sha256');
   shaEl.title = '';
-  $('submit-strategy-btn').disabled = true;
+  syncSubmitControls();
 
   if (!sizeOk) {
     utf8El.textContent = size === 0 ? '✕ 文件为空' : '— 已跳过（超过 32 KiB 上限）';
     utf8El.className = size === 0 ? 'check-bad' : 'muted';
     shaEl.textContent = '—';
     $('code-preview-text').textContent = size === 0 ? '文件为空。' : '文件超过 32,768 字节上限，未在浏览器中读取预览。';
-    $('submit-hint').textContent = size === 0 ? '文件为空，无法提交' : '文件超过 32 KiB 上限，请精简后再试';
+    session.selectedHint = size === 0 ? '文件为空，无法提交' : '文件超过 32 KiB 上限，请精简后再试';
+    syncSubmitControls();
     return;
   }
 
@@ -476,9 +663,8 @@ async function inspectSelectedFile(file) {
 
   if (globalThis.crypto?.subtle) {
     try {
-      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const hex = await sha256Hex(bytes);
       if (session.selectedFile !== file) return;
-      const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
       session.selectedSha256 = hex;
       shaEl.textContent = shortHash(hex);
       shaEl.title = hex;
@@ -489,18 +675,11 @@ async function inspectSelectedFile(file) {
     shaEl.textContent = '仅在 HTTPS 下可用';
   }
 
-  const canSubmit = sizeOk && session.selectedUtf8Ok;
-  $('submit-strategy-btn').disabled = !canSubmit;
-  const warnings = [];
-  if (canSubmit && decodedText) {
-    if (!/\bdef\s+strategy\s*\(/.test(decodedText)) warnings.push('未检测到 def strategy(...) 入口定义');
-    if (/^[ \t]*(?:global|nonlocal)\s+/m.test(decodedText)) warnings.push('检测到 global/nonlocal 语句（课程规则禁止）');
-  }
-  $('submit-hint').textContent = !size ? '文件为空，无法提交'
-    : size > MAX_BYTES ? `超出 32 KiB 上限（${size.toLocaleString('zh-CN')} 字节）`
-      : !session.selectedUtf8Ok ? '请将文件另存为 UTF-8 编码'
-        : warnings.length ? `提示：${warnings.join('；')}（仍可尝试提交由沙箱最终判定）`
-          : '本地预检通过，可以提交到沙箱验证';
+  session.selectedHint = buildPrecheckHint(decodedText, size, session.selectedUtf8Ok, {
+    emptyMsg: '文件为空，无法提交',
+    oversizeMsg: `超出 32 KiB 上限（${size.toLocaleString('zh-CN')} 字节）`,
+  });
+  syncSubmitControls();
 }
 
 /* ---------- Actions ---------- */
@@ -548,7 +727,11 @@ async function handleToggleMembership() {
 }
 
 async function handleSubmitStrategy() {
-  if (!session.selectedFile || !session.selectedBytes) return;
+  const sub = activeSubmission();
+  if (!sub.ready || !sub.bytes) return;
+  const payload = sub.bytes;
+  const mode = sub.mode;
+  let expectedSha = sub.sha256;
   const button = $('submit-strategy-btn');
   const feedback = $('submit-feedback');
   setBusy(button, true);
@@ -557,14 +740,17 @@ async function handleSubmitStrategy() {
   feedback.hidden = true;
 
   try {
+    if (!expectedSha && globalThis.crypto?.subtle) {
+      expectedSha = await sha256Hex(payload).catch(() => null);
+    }
     const result = await guarded(() => api('strategy', {
       method: 'POST',
-      data: session.selectedBytes,
+      data: payload,
       contentType: 'application/octet-stream',
     }));
     if (!result) return;
-    if (session.selectedSha256 && result.sha256 !== session.selectedSha256) {
-      throw new ApiError('服务端回执的 SHA-256 与本地文件不一致，请立即检查网络环境', 0);
+    if (expectedSha && result.sha256 !== expectedSha) {
+      throw new ApiError('服务端回执的 SHA-256 与本地内容不一致，请立即检查网络环境', 0);
     }
     const tag = vLabel(result.seq, result.id);
     feedback.className = 'callout callout-ok';
@@ -576,7 +762,8 @@ async function handleSubmitStrategy() {
       ),
     );
     feedback.hidden = false;
-    clearSelectedFile();
+    if (mode === 'paste') clearPastedCode();
+    else clearSelectedFile();
     await guarded(() => refreshProfile({ silent: true }));
     toast(`${tag} 验证通过`, 'success');
   } catch (err) {
@@ -590,8 +777,15 @@ async function handleSubmitStrategy() {
   } finally {
     button.classList.remove('is-busy');
     button.textContent = '验证并提交';
-    button.disabled = !(session.selectedFile && session.selectedUtf8Ok && session.selectedFile.size <= MAX_BYTES);
-    if (session.selectedFile) $('submit-hint').textContent = '修改后可重新选择文件，或再次提交';
+    const current = activeSubmission();
+    button.disabled = !current.ready;
+    if (current.hasContent) {
+      $('submit-hint').textContent = current.mode === 'paste'
+        ? '修改后可直接再次提交'
+        : '修改后可重新选择文件，或再次提交';
+    } else {
+      $('submit-hint').textContent = current.hint;
+    }
   }
 }
 
@@ -761,6 +955,27 @@ function bindEvents() {
   $('toggle-membership-btn').addEventListener('click', handleToggleMembership);
   $('team-name-form').addEventListener('submit', handleSaveName);
   $('team-name-input').addEventListener('input', (e) => e.target.removeAttribute('aria-invalid'));
+
+  $('tab-upload-file').addEventListener('click', () => setUploadMode('file'));
+  $('tab-upload-paste').addEventListener('click', () => {
+    setUploadMode('paste');
+    $('code-paste-input').focus();
+  });
+  for (const tab of [$('tab-upload-file'), $('tab-upload-paste')]) {
+    tab.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const next = tab.id === 'tab-upload-file' ? 'paste' : 'file';
+        setUploadMode(next);
+        $(`tab-upload-${next}`).focus();
+      }
+    });
+  }
+  $('code-paste-input').addEventListener('input', (e) => inspectPastedCode(e.target.value));
+  $('clear-paste-btn').addEventListener('click', () => {
+    clearPastedCode();
+    $('code-paste-input').focus();
+  });
 
   const dropzone = $('dropzone');
   const fileInput = $('file-input');

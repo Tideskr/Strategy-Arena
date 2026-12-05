@@ -57,7 +57,7 @@
         <li>
           <div>
             <h2>上传策略并确认通过验证</h2>
-            <p>上传 UTF-8 编码的单个 <code class="inline">.py</code> 文件，不超过 32 KiB。入口函数是 <code class="inline">strategy</code>，评测时传入 9 个位置参数；返回 <code class="inline">"c"</code> 表示合作，<code class="inline">"b"</code> 表示背叛。可以先把下面这份始终合作的策略保存为 <code class="inline">strategy.py</code> 上传试试：</p>
+            <p>在控制台上传 UTF-8 编码的单个 <code class="inline">.py</code> 文件，或切换到「粘贴代码」直接贴入源码，不超过 32 KiB。入口函数是 <code class="inline">strategy</code>，评测时传入 9 个位置参数；返回 <code class="inline">"c"</code> 表示合作，<code class="inline">"b"</code> 表示背叛。可以把下面这份始终合作的策略直接粘贴提交试试：</p>
             <pre class="code-block"><code>def strategy(*args):
     return "c"</code></pre>
             <p>提交后确认「下次冻结版本」显示了新版本。验证失败时按提示修改后重新上传，旧版本不受影响。如需命令行提交，可从 <a href="https://github.com/Tideskr/Strategy-Arena" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>获取 <a href="https://github.com/Tideskr/Strategy-Arena/blob/main/arena/client.py" target="_blank" rel="noopener noreferrer"><code class="inline">arena/client.py</code></a>（仅依赖 Python 标准库）。</p>

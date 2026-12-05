@@ -37,10 +37,14 @@ test('pages load no third-party assets and trusted pages carry no inline code', 
 
 test('console keeps the token in memory and talks to relative API paths only', () => {
   const js = read('arena/static/console.js');
+  const html = read('arena/static/console.html');
   a.match(js, /credentials: 'omit'/);
   a.match(js, /redirect: 'error'/);
   a.match(js, /fetch\(`\.\/api\//);
   a.doesNotMatch(js, /localStorage|sessionStorage|document\.cookie/);
+  a.match(html, /id="tab-upload-paste"/);
+  a.match(html, /id="code-paste-input"/);
+  a.match(js, /clearPastedCode\(\)/);
 });
 
 test('beijingDayFraction tracks the Beijing calendar day', () => {
