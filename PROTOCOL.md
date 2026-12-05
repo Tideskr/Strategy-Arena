@@ -15,8 +15,9 @@
 | 方法与路径 | 请求体与类型 | 响应与行为说明 |
 |---|---|---|
 | `POST /api/enroll` | `application/json`: `{"invite": "..."}` | `201 {"group": N, "token": "..."}`；一次性邀请码，使用后立即失效 |
-| `POST /api/strategy` | `application/octet-stream`（原始 UTF-8 字节，≤ 32 KiB） | `201 {"id": N, "sha256": "..."}`；校验未通过返回 `422` 并保留原有效版本 |
-| `GET /api/me` | 无 | 返回本组参赛状态、当前生效版本、今日冻结版本、留存版本历史、最近提交日志及 08:00 后公布的本组分类错误 |
+| `POST /api/strategy` | `application/octet-stream`（原始 UTF-8 字节，≤ 32 KiB） | `201 {"id": N, "seq": K, "sha256": "..."}`；校验未通过返回 `422` 并保留原有效版本 |
+| `GET /api/me` | 无 | 返回本组参赛状态、公开组名（`name`）、当前生效版本（`current`/`current_seq`）、今日冻结版本（含 `seq`）、留存版本历史（含 `seq`）、最近提交日志及 08:00 后公布的本组分类错误（未公布/未参评时为 `null`，零错误为 `{}`） |
+| `POST /api/name` | `application/json`: `{"name": "..."}` | `200 {"name": "..."}`；设置 1–12 字符公开组名，于下次 `00:00` 冻结生效 |
 | `POST /api/membership` | `application/json`: `{"active": boolean}` | 切换参赛开关，于下次北京时间 `00:00` 冻结时生效 |
 | `POST /api/restore` | `application/json`: `{"version": id}` | 仅限恢复本组留存版本，于下次冻结时生效 |
 | `POST /api/delete` | `application/json`: `{"confirm": true}` | 立即撤销访问令牌并清除事件日志，按保留规则清理留存源码 |
@@ -66,8 +67,8 @@
 
 签名载荷的 `protocol` 固定为 `"strategy-arena/v2"`，同时覆盖：
 
-- **榜单核心**：日期（`day`）、状态（`published`）、每组总得分与竞赛排名（`rows`，启用强基准表演赛时附带每组 `ref_score`）、实际随机种子（`seeds`）。
-- **脱敏评测清单（`manifest`）**：规则版本（启用强基准时为 `arena-rules-3`）、与汇总方式一致的 `games_per_group`、全联赛 `total_matches`、基准策略及权重（含公开轻量贝叶斯 `bayes_lite`）、可选不计分强基准摘要 `reference = {name, sha256, games_per_group}`、赛程/历史/遮蔽采样配置、单步超时与容错上限、运行模式、评测器代码摘要与沙箱镜像摘要。
+- **榜单核心**：日期（`day`）、状态（`published`）、每组总得分与竞赛排名（`rows`，可选含公开组名 `name`，启用强基准表演赛时附带双方交手分 `ref_score` 与 `ref_opp_score`）、实际随机种子（`seeds`）。
+- **脱敏评测清单（`manifest`）**：规则版本（启用强基准时为 `arena-rules-3`）、与汇总方式一致的 `games_per_group`、全联赛 `total_matches`、基准策略及权重（含公开轻量贝叶斯 `bayes_lite`）、可选不计分强基准摘要 `reference = {name, sha256, games_per_group, total_score}`、赛程/历史/遮蔽采样配置、单步超时与容错上限、运行模式、评测器代码摘要与沙箱镜像摘要。
 - **不包含**：任何策略源文件、私有版本指纹、逐种子小分、逐局行动历史、私有镜像地址或小组凭据。名次变化（`delta`）由公开层对照前一已公布日推导，不在当日签名范围内。
 
 ### 场均得分口径

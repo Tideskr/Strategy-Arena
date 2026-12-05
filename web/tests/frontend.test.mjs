@@ -29,6 +29,19 @@ test('getScheduleTiming distinguishes pre-08:00 embargo and post-08:00 published
   const delayed = getScheduleTiming(postRelease, { day: '2026-08-19', today: '2026-08-19', status: 'delayed' });
   a.equal(delayed.releaseLabel, '今日公布已延迟');
   a.equal(delayed.releaseCountdown, '等待中');
+
+  // Published snapshot with slow client clock (< 08:00) must not claim embargo
+  const skewed = getScheduleTiming(preRelease, { day: '2026-08-19', today: '2026-08-19', status: 'published' });
+  a.equal(skewed.releaseLabel, '今日榜单已公布');
+  a.equal(skewed.releaseTarget, '下期公布：08/20 08:00');
+  a.equal(skewed.timeText, '06:30:00');
+
+  // Midnight rollover before next snapshot poll must count down to 08/20 08:00 (not 08/21)
+  const afterMidnight = Date.parse('2026-08-20T00:01:00+08:00');
+  const rollover = getScheduleTiming(afterMidnight, { day: '2026-08-19', today: '2026-08-19', status: 'published' });
+  a.equal(rollover.releaseLabel, '今日榜单已公布');
+  a.equal(rollover.releaseCountdown, '07:59:00');
+  a.equal(rollover.releaseTarget, '下期公布：08/20 08:00');
 });
 
 test('buildCliVerifyCommand formats valid dates and falls back safely', () => {
@@ -88,4 +101,12 @@ test('verifyProofInBrowser verifies valid Ed25519 envelopes and rejects tamperin
   // Reject tampered signature
   const badSig = { ...proof, signature: proof.signature.split('').reverse().join('') };
   await a.rejects(() => verifyProofInBrowser(badSig, pubJson, '2026-08-19'));
+
+  // Cross-check displayed rows against signed payload rows
+  const res3 = await verifyProofInBrowser(proof, pubJson, '2026-08-19', payloadObj.rows);
+  a.equal(res3.groups, 2);
+  await a.rejects(
+    () => verifyProofInBrowser(proof, pubJson, '2026-08-19', [{ group: 1, score: 999, rank: 1 }, payloadObj.rows[1]]),
+    /与页面当前展示数据不一致/,
+  );
 });

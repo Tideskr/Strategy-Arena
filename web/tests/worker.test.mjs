@@ -58,6 +58,7 @@ test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifes
   const otherDer=generateKeyPairSync('ed25519').publicKey.export({format:'der',type:'spki'}).toString('base64url');
   a.equal(await verifySigned(proof,release,otherDer),null);
   a.ok(await verifySigned(proof,release,otherDer+','+pin));
+  a.ok(await verifySigned(proof,release,', '+pin+', '));
   a.equal(await verifySigned({...proof,payload:seal({...payload,groups:1}).payload},release,pin),null);
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,games_per_group:9}}),release,pin),null);
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,sources:['private']}}),release,pin),null);

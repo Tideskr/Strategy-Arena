@@ -11,9 +11,19 @@ const DAY_MS = 86_400_000;
 const BATCH_LIMIT = 47;
 const REFRESH_MS = 30_000;
 
-const timeFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
-const stampFmt = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const pad2 = (n) => String(n).padStart(2, '0');
+function bjParts(ms) {
+  const d = new Date(ms + OFFSET_MS);
+  return {
+    m: pad2(d.getUTCMonth() + 1), d: pad2(d.getUTCDate()),
+    H: pad2(d.getUTCHours()), M: pad2(d.getUTCMinutes()), S: pad2(d.getUTCSeconds()),
+  };
+}
+const timeFmt = { format: (ms) => { const p = bjParts(ms); return `${p.H}:${p.M}:${p.S}`; } };
+const stampFmt = { format: (ms) => { const p = bjParts(ms); return `${p.m}/${p.d} ${p.H}:${p.M}`; } };
 const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 });
+let clockOffsetMs = 0;
+const serverNow = () => Date.now() + clockOffsetMs;
 
 const RUN_STATUS = {
   frozen: { label: '已冻结', tone: 'badge-accent' },
@@ -99,7 +109,7 @@ function setMeter(el, ratio, tone = '') {
   el.className = `meter${tone ? ` ${tone}` : ''}`;
 }
 
-function beijingHour(ms = Date.now()) {
+function beijingHour(ms = serverNow()) {
   return (((ms + OFFSET_MS) % DAY_MS) + DAY_MS) % DAY_MS / 3600_000;
 }
 
@@ -140,6 +150,11 @@ async function api(path, body) {
     response = await fetch(`./api/${path}`, options);
   } catch {
     throw new Error('无法连接后台。登录可能已过期，请刷新页面重新验证。');
+  }
+  const serverMs = Date.parse(response.headers.get('date') || '');
+  if (Number.isFinite(serverMs)) {
+    const diff = serverMs - Date.now();
+    clockOffsetMs = Math.abs(diff) > 2000 ? diff : 0;
   }
   if (response.status === 401) throw new Error('登录已失效，请刷新页面重新登录。');
   let data = null;
@@ -210,6 +225,9 @@ function attentionItems(o, counts) {
     items.push({ tone: 'warn', icon: I.clock, html: ['已过 08:00，今日榜单', h('strong', { text: '尚未发布' }), `（${today.finished} / ${today.seed_count} 个种子完成）。`] });
   } else if (!today && hour >= 0.1) {
     items.push({ tone: 'warn', icon: I.clock, html: ['今日', h('strong', { text: '尚未生成冻结清单' }), '，请检查 tick 定时任务。'] });
+  }
+  if (today?.ref_error_count > 0) {
+    items.push({ tone: 'bad', icon: I.alert, html: ['今日强基准表演赛出现 ', h('strong', { text: `${today.ref_error_count} 次错误` }), '，请检查日志确认强基准是否发生超时降级。'] });
   }
   if (counts.noversion) {
     items.push({ tone: 'warn', icon: I.code, filter: 'noversion', html: [h('strong', { text: `${counts.noversion} 个小组` }), '已激活但没有生效版本，不会参加下次评测。'] });
@@ -369,7 +387,7 @@ function renderAudit(o) {
 function renderSubtitle() {
   const o = state.overview;
   if (!o) return;
-  const now = Date.now();
+  const now = serverNow();
   const nextFreeze = Math.floor((now + OFFSET_MS) / DAY_MS) * DAY_MS - OFFSET_MS + DAY_MS;
   $('admin-subtitle').textContent = `北京时间 ${o.today} ${timeFmt.format(now)} · 下次冻结 ${o.next_day} 00:00（${formatDuration(nextFreeze - now)}后）`;
   $('next-freeze').textContent = `下次冻结：${o.next_day} 00:00`;
@@ -397,7 +415,7 @@ function renderSync() {
   const age = Date.now() - state.lastSync;
   if (!el.classList.contains('is-error')) {
     el.classList.toggle('is-stale', age > REFRESH_MS * 3);
-    el.textContent = `已同步 ${timeFmt.format(state.lastSync)}`;
+    el.textContent = `已同步 ${timeFmt.format(state.lastSync + clockOffsetMs)}`;
   }
 }
 
@@ -596,8 +614,10 @@ async function copyInvitations(list, button) {
     await navigator.clipboard.writeText(list.map(invitationText).join('\n\n'));
     for (const item of list) state.issuedCopiedGroups.add(item.group);
     if (button) {
+      const originalLabel = button.dataset.origLabel || button.textContent;
+      button.dataset.origLabel = originalLabel;
       button.textContent = '已复制';
-      window.setTimeout(() => { if (button.isConnected) button.textContent = list.length > 1 ? '复制全部邀请' : '复制'; }, 1600);
+      window.setTimeout(() => { if (button.isConnected) button.textContent = originalLabel; }, 1600);
     }
     toast(list.length > 1 ? `已复制 ${list.length} 条邀请` : `已复制第 ${list[0].group} 组邀请`, 'success');
   } catch {

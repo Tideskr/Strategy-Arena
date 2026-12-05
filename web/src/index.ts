@@ -78,7 +78,11 @@ export function parse(value:unknown, at:number):Snapshot|null {
   pub.seeds=seeds;
   return pub;
 }
-const b64url=(b:Uint8Array):string=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const b64url=(b:Uint8Array):string=>{
+  let s='';
+  for(let i=0;i<b.length;i++) s+=String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+};
 function unb64url(s:unknown,max:number):Uint8Array<ArrayBuffer> {
   if(typeof s!=='string'||s.length>Math.ceil(max*4/3)||!/^[A-Za-z0-9_-]+$/.test(s)) throw Error();
   const bytes=Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
@@ -144,8 +148,8 @@ export async function verifySigned(value:unknown,at:number,pinned?:string):Promi
     const payload=unb64url(value.payload,8192), sig=unb64url(value.signature,64);
     if(sig.length!==64) return null;
     let verified=false;
-    for(const candidate of pinned.split(',').slice(0,8)){
-      const der=unb64url(candidate.trim(),44);
+    for(const candidate of pinned.split(',').map(s=>s.trim()).filter(Boolean).slice(0,8)){
+      const der=unb64url(candidate,44);
       if(der.length!==44||toHex(der.slice(0,12))!=='302a300506032b6570032100')continue;
       const fingerprint=toHex(new Uint8Array(await crypto.subtle.digest('SHA-256',der)));
       if(fingerprint!==value.key_id)continue;

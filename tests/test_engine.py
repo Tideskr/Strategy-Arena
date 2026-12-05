@@ -86,8 +86,12 @@ class Engine(unittest.TestCase):
             self.assertEqual(with_ref[key],without_ref[key])
         self.assertEqual(set(with_ref['ref_scores']),{1,2})
         self.assertEqual(set(with_ref['ref_opp_scores']),{1,2})
+        self.assertEqual(with_ref['ref_errors'],{1:{'exception':3},2:{},20000:{}})
         resumed=run([1,2,10000,20000],fn,99,cfg,saved[0],ref_id=20000)
         self.assertEqual(with_ref,resumed)
+        # Reference-side errors are also captured under ref_id (capped at error_limit=3).
+        ref_err=run([1,2,20000],lambda i,a,s: ('c','timeout') if i==20000 and a[0]==0 and a[1]<2 else ('c',None),7,cfg,ref_id=20000)
+        self.assertEqual(ref_err['ref_errors'][20000],{'timeout':3})
     def test_reference_exhibition_has_no_group_order_bias(self):
         cfg=config_of({'rounds':3,'mask':0.0,'schedule':'shuffle','history':'immediate','reference':{'name':'tft'}})
         groups=list(range(1,31))

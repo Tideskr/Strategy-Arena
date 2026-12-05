@@ -206,6 +206,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
     if ref_id is not None:
         out['ref_scores'] = ref_scores
         out['ref_opp_scores'] = ref_opp_scores
+        out['ref_errors'] = ref_errors
     return out
 
 DEFAULT = dict(rounds=8, mask=.2, sampling='match', history='immediate', schedule='shuffle', seed_count=5,

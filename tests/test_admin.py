@@ -165,3 +165,51 @@ class AdminTests(unittest.TestCase):
         self.assertEqual([row['team'] for row in overview['teams']], [9902])
         self.assertEqual(len(self.store.invite_batch(1, 46, actor=self.user)), 46)
         self.assertEqual(self.store.admin_overview()['remaining'], 0)
+
+    def test_query_string_content_type_zero_error_visibility_and_per_ip_limits(self):
+        # Query string on console root must serve HTML (not 404).
+        status, body = self.request('/?from=wechat&share=1')
+        self.assertEqual(status, 200)
+        self.assertIn(b'<!doctype html>', body.lower())
+
+        # Mixed-case Content-Type with charset must be accepted.
+        day = '2026-11-25'
+        boundary = cutoff(day)
+        invite = self.store.invite(55)
+        with patch('arena.store.now', return_value=boundary - 2):
+            req = urllib.request.Request(
+                'http://127.0.0.1:' + str(self.server.server_port) + '/api/enroll',
+                data=json.dumps({'invite': invite}).encode(),
+                headers={'Content-Type': 'Application/JSON; charset=utf-8', 'X-Real-IP': '198.51.100.10'},
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 201)
+                enrolled = json.loads(resp.read())
+        self.assertEqual(enrolled['group'], 55)
+
+        # Team without any submitted version has version_seq=None (not 0).
+        team_row = next(t for t in self.store.admin_overview()['teams'] if t['team'] == 55)
+        self.assertIsNone(team_row['version'])
+        self.assertIsNone(team_row['version_seq'])
+
+        # Zero-error participating team: errors is None before 08:00 and {} at/after 08:00.
+        with patch('arena.store.now', return_value=boundary - 1):
+            self.store.submit(55, EXAMPLES['allc'])
+            self.store.enroll(self.store.invite(56))
+            self.store.submit(56, EXAMPLES['alld'])
+        self.store.freeze(day, config_of({'rounds': 1, 'seed_count': 1, 'fixed_seeds': [1]}), {}, boundary)
+        with self.store.tx(True) as db:
+            db.execute("UPDATE runs SET status='ready', result=? WHERE day=?",
+                       (json.dumps({'rows': [], 'errors': {'55': {}, '56': {}}, 'ref_errors': {'20000': {'timeout': 2}}}), day))
+        with patch('arena.store.now', return_value=cutoff(day, 7)):
+            self.assertIsNone(self.store.console(55)['errors'])
+        with patch('arena.store.now', return_value=cutoff(day, 8)):
+            self.assertEqual(self.store.console(55)['errors'], {})
+            self.assertEqual(self.store.admin_overview()['runs'][0]['ref_error_count'], 2)
+
+        # Exhausting per-IP enroll limit on one client IP does not block another IP.
+        for _ in range(15):
+            code, _ = self.request('/api/enroll', {'invite': 'invalid'}, **{'X-Real-IP': '198.51.100.1'})
+            self.assertEqual(code, 401)
+        self.assertEqual(self.request('/api/enroll', {'invite': 'invalid'}, **{'X-Real-IP': '198.51.100.1'})[0], 429)
+        self.assertEqual(self.request('/api/enroll', {'invite': 'invalid'}, **{'X-Real-IP': '198.51.100.2'})[0], 401)

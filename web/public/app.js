@@ -40,6 +40,7 @@ const state = {
   searchQuery: '',
   pinnedGroup: loadPinnedGroup(),
   requestSeq: 0,
+  clockOffsetMs: 0,
 };
 
 /* ---------- URL ---------- */
@@ -56,10 +57,24 @@ function syncDayToUrl(day, today) {
 }
 
 /* ---------- Clock & schedule ---------- */
+function serverNowMs() {
+  return Date.now() + state.clockOffsetMs;
+}
+
+function syncClockFromResponse(res) {
+  const dateHdr = res.headers?.get('date');
+  if (!dateHdr) return;
+  const serverMs = Date.parse(dateHdr);
+  if (Number.isFinite(serverMs)) {
+    const diff = serverMs - Date.now();
+    state.clockOffsetMs = Math.abs(diff) > 2000 ? diff : 0;
+  }
+}
+
 function updateClock() {
-  const now = Date.now();
+  const now = serverNowMs();
   const timing = getScheduleTiming(now, state.snapshot);
-  $('beijing-clock').textContent = timing.clockText.slice(-8);
+  $('beijing-clock').textContent = timing.timeText;
   $('freeze-countdown').textContent = timing.freezeCountdown;
   $('freeze-target').textContent = timing.freezeTarget;
   $('release-label').textContent = timing.releaseLabel;
@@ -217,6 +232,7 @@ async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
   try {
     const endpoint = day ? `/api/league?day=${encodeURIComponent(day)}` : '/api/league';
     const res = await fetch(endpoint, { credentials: 'omit' });
+    syncClockFromResponse(res);
     if (!res.ok) {
       let message = `服务返回状态码 ${res.status}`;
       try {
@@ -302,9 +318,9 @@ function bindEvents() {
     out.className = 'verify-result';
     out.textContent = '正在核验…';
     try {
-      const res = await verifyProofInBrowser(state.snapshot?.proof, $('pubkey-input').value, state.snapshot?.day);
+      const res = await verifyProofInBrowser(state.snapshot?.proof, $('pubkey-input').value, state.snapshot?.day, state.snapshot?.rows);
       out.className = 'verify-result verify-ok';
-      out.textContent = `✓ 验证通过：${res.day} · ${res.groups} 组 · key ${res.keyId.slice(0, 12)}…`;
+      out.textContent = `✓ 验证通过（与页面榜单一致）：${res.day} · ${res.groups} 组 · key ${res.keyId.slice(0, 12)}…`;
     } catch (err) {
       out.className = 'verify-result verify-fail';
       out.textContent = `✕ ${err.message}`;

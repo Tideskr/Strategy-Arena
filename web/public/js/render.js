@@ -138,7 +138,8 @@ export function renderPodium({ rows, gamesPerGroup }) {
     let gap = '';
     if (tiedCount > 1) gap = `${tiedCount} 组并列`;
     else if (next) gap = `领先下一名 ${zh(row.score - next.score)} 分`;
-    return h('article', { className: `podium-card p${i + 1}`, 'aria-label': `第 ${row.rank} 名` },
+    const tier = Math.min(3, Math.max(1, row.rank));
+    return h('article', { className: `podium-card p${tier}`, 'aria-label': `第 ${row.rank} 名` },
       h('div', { className: 'podium-top' },
         h('span', { className: 'medal', text: row.rank }),
         h('div', { className: 'podium-name' },
@@ -198,12 +199,19 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
 
   const dir = sortDir === 'asc' ? 1 : -1;
   filtered.sort((a, b) => {
+    if (sortKey === 'ref' || sortKey === 'delta') {
+      const av = sortKey === 'ref' ? a.ref_score : a.delta;
+      const bv = sortKey === 'ref' ? b.ref_score : b.delta;
+      const aMissing = av === null || av === undefined;
+      const bMissing = bv === null || bv === undefined;
+      if (aMissing !== bMissing) return aMissing ? 1 : -1;
+      if (aMissing) return a.rank - b.rank || a.group - b.group;
+      return (av - bv) * dir || a.rank - b.rank || a.group - b.group;
+    }
     let cmp = 0;
     if (sortKey === 'rank') cmp = a.rank - b.rank || a.group - b.group;
     else if (sortKey === 'group') cmp = a.group - b.group;
     else if (sortKey === 'score' || sortKey === 'avg') cmp = a.score - b.score || a.group - b.group;
-    else if (sortKey === 'ref') cmp = (a.ref_score ?? -1e12) - (b.ref_score ?? -1e12) || a.rank - b.rank;
-    else if (sortKey === 'delta') cmp = (a.delta ?? -99999) - (b.delta ?? -99999) || a.rank - b.rank;
     return cmp * dir;
   });
 
@@ -260,7 +268,6 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
             row.name ? h('span', { className: 'team-no', text: `第 ${row.group} 组` }) : null,
             pinned ? h('span', { className: 'pin', text: '已关注' }) : null,
           ),
-          h('span', { className: `team-sub${avg !== null && avg < 0 ? ' tone-neg' : ''}`, text: showRef ? `场均 ${avgText} · 强基准 ${refText}${refOppText !== null ? `/${refOppText}` : ''}` : `场均 ${avgText}` }),
         ),
       ),
       h('td', { className: `r score${row.score < 0 ? ' tone-neg' : ''}`, text: formatSignedInt(row.score) }),

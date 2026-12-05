@@ -157,7 +157,10 @@ class Guest:
         if self.teardown_pending:
             raise SandboxUnavailable('guest teardown still unconfirmed')
         if self.proc is None:
-            self.open()
+            try:
+                self.open()
+            except Rejected as exc:
+                return 'c','timeout' if '超时' in str(exc) else 'exception'
         try:
             res=self.exchange(self._decision_wire(args,seed),TIMEOUT)
         except TimeoutError:
@@ -241,11 +244,19 @@ def validate(source,demo):
     if not demo:
         verify_runtime()
     from .engine import MASK
+    sample_a=(('c',)*25,('b',)*25)+((MASK,)*18)
+    sample_b=(('b',)*25,('c',)*25)+((MASK,)*18)
     g=Guest(source,demo)
     try:
         g.open()
-        for history in [(),('c',),('b',)*24]:
-            if g.call((0,len(history),1,history,2,history,PAYOUT,(MASK,)*20,(MASK,)*20),42)[1]:
-                raise Rejected('策略未通过三个基础决策测试')
+        probes=[
+            (0,0,1,(),2,(),PAYOUT,(MASK,)*20,(MASK,)*20),
+            (0,1,1,('c',),2,('c',),PAYOUT,(MASK,)*20,(MASK,)*20),
+            (0,24,1,('b',)*24,2,('b',)*24,PAYOUT,(MASK,)*20,(MASK,)*20),
+            (1,2,1,('c','b'),2,('b','c'),PAYOUT,sample_a,sample_b),
+        ]
+        for args in probes:
+            if g.call(args,42)[1]:
+                raise Rejected('策略未通过基础决策测试')
     finally:
         g.close()

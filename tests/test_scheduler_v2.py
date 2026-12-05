@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from arena.engine import config_of, run
 from arena.sandbox import EXAMPLES
-from arena.scheduler import _run_locked, evaluate, publish_payload, revision, tick, work
+from arena.scheduler import _run_locked, compatible_revision, evaluate, publish_payload, revision, tick, work
 from arena.store import Store, cutoff
 
 DAY = '2026-11-29'
@@ -198,6 +198,31 @@ class ControlAndWork(unittest.TestCase):
         with self.store.tx() as db:
             row=db.execute('SELECT * FROM runs WHERE day=?',(day,)).fetchone()
             self.assertEqual(publish_payload(m,row,cutoff(day,8))['status'],'empty')
+
+    def test_compatible_revision_ignores_host_python_patch(self):
+        base=revision(True)
+        patched={**base,'host_python':'3.13.99'}
+        self.assertTrue(compatible_revision(base,patched))
+        self.assertFalse(compatible_revision(base,{**base,'code':'0'*64}))
+        self.assertFalse(compatible_revision(base,{**base,'sandbox_image':'sha256:'+'1'*64}))
+        self.assertFalse(compatible_revision(base,{'new':'revision'}))
+
+    def test_evaluate_aggregates_ref_errors_and_warns_on_reference_failure(self):
+        cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[7],'reference':{'name':'tft'}})
+        m=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        def fail_ref(_pool,pid,args,seed):
+            if pid==20000:
+                return 'c','timeout'
+            return 'c',None
+        err_buf=io.StringIO()
+        with patch('arena.scheduler.GuestPool.call',side_effect=fail_ref), redirect_stderr(err_buf):
+            res=evaluate(self.store,m,True,1)
+        self.assertIn('ref_errors',res)
+        self.assertEqual(res['ref_errors'][20000],{'timeout':3})
+        self.assertIn('warning: strong reference errors',err_buf.getvalue())
+        with patch('arena.store.now',return_value=cutoff(DAY,9)):
+            overview=self.store.admin_overview()
+        self.assertEqual(overview['runs'][0]['ref_error_count'],3)
 
 
 if __name__ == '__main__':

@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS seeds(day TEXT NOT NULL, idx INTEGER NOT NULL, state 
 CREATE TABLE IF NOT EXISTS settings(at INTEGER PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS retired(team INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_invites(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, team INTEGER NOT NULL, action TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_team_names_lookup ON team_names(team, at, seq);
+CREATE INDEX IF NOT EXISTS idx_membership_lookup ON membership(team, at, seq);
+CREATE INDEX IF NOT EXISTS idx_selected_lookup ON selected(team, at, seq);
+CREATE INDEX IF NOT EXISTS idx_versions_team_id ON versions(team, id);
+CREATE INDEX IF NOT EXISTS idx_events_team_id ON events(team, id);
 """
 
 class InviteConflict(ValueError):
@@ -54,13 +59,13 @@ class Store:
         if self.path.stat().st_mode & 0o077:
             raise RuntimeError('private database must be owner-only')
         with self.tx() as db:
+            db.execute('PRAGMA journal_mode=WAL')
             db.executescript(SCHEMA)
     @contextlib.contextmanager
     def tx(self,write=False):
         db=sqlite3.connect(self.path,timeout=30)
         db.row_factory=sqlite3.Row
         try:
-            db.execute('PRAGMA journal_mode=WAL')
             db.execute('PRAGMA secure_delete=ON')
             if write:
                 db.execute('BEGIN IMMEDIATE')
@@ -186,7 +191,8 @@ class Store:
                 frozen=dict(frozen,seq=fseq)
             current_id=current[0] if current else None
             current_seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,current_id)).fetchone()[0] if current_id is not None else None
-            report=json.loads(r['result'])['errors'].get(group,{}) if r and r['result'] and now()>=cutoff(day_at(now()),8) else {}
+            released=bool(r and r['result'] and frozen is not None and now()>=cutoff(day_at(now()),8))
+            report=json.loads(r['result'])['errors'].get(group,{}) if released else None
             return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),
                         current=current_id,current_seq=current_seq,
                         versions=versions,events=events,frozen=frozen,errors=report)
@@ -254,15 +260,17 @@ class Store:
                        (SELECT name FROM team_names WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS name,
                        COALESCE((SELECT active FROM membership WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1),0) AS active,
                        (SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) AS version,
-                       (SELECT COUNT(*) FROM versions v WHERE v.team=t.id AND v.id<=(
-                           SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1
-                       )) AS version_seq
+                       CASE WHEN (SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1) IS NULL
+                            THEN NULL
+                            ELSE (SELECT COUNT(*) FROM versions v WHERE v.team=t.id AND v.id<=(
+                                SELECT version FROM selected WHERE team=t.id ORDER BY at DESC,seq DESC LIMIT 1
+                            )) END AS version_seq
                   FROM teams t WHERE t.token IS NOT NULL OR t.invite IS NOT NULL ORDER BY t.id
             """)]
             runs=[]
             current=None
             for row in db.execute("""
-                SELECT day,status,manifest,published,
+                SELECT day,status,manifest,result,published,
                        (SELECT COUNT(*) FROM seeds WHERE seeds.day=runs.day AND seeds.result IS NOT NULL) AS finished
                   FROM runs ORDER BY day DESC LIMIT 14
             """):
@@ -270,8 +278,14 @@ class Store:
                 if row['day']==today:
                     current=manifest['config']
                 seed_count=len(manifest['seeds'])
+                ref_error_count=0
+                if row['result']:
+                    res_obj=json.loads(row['result'])
+                    ref_errs=(res_obj.get('ref_errors') or {}).get('20000') or {}
+                    ref_error_count=sum(ref_errs.values())
                 runs.append(dict(day=row['day'],status=row['status'],published=bool(row['published']),
-                                 finished=seed_count if row['status']=='ready' else row['finished'],seed_count=seed_count))
+                                 finished=seed_count if row['status']=='ready' else row['finished'],
+                                 seed_count=seed_count,ref_error_count=ref_error_count))
             def settings(day):
                 row=db.execute('SELECT config FROM settings WHERE at<? ORDER BY at DESC LIMIT 1',(cutoff(day),)).fetchone()
                 return json.loads(row['config']) if row else DEFAULT

@@ -16,16 +16,17 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const $ = (id) => document.getElementById(id);
 
-const clockFormatter = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-});
-const stampFormatter = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
-const fullFormatter = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-});
+const pad2 = (n) => String(n).padStart(2, '0');
+function bjParts(ms) {
+  const d = new Date(ms + OFFSET_MS);
+  return {
+    y: d.getUTCFullYear(), m: pad2(d.getUTCMonth() + 1), d: pad2(d.getUTCDate()),
+    H: pad2(d.getUTCHours()), M: pad2(d.getUTCMinutes()), S: pad2(d.getUTCSeconds()),
+  };
+}
+const clockFormatter = { format: (ms) => { const p = bjParts(ms); return `${p.H}:${p.M}:${p.S}`; } };
+const stampFormatter = { format: (ms) => { const p = bjParts(ms); return `${p.m}/${p.d} ${p.H}:${p.M}`; } };
+const fullFormatter = { format: (ms) => { const p = bjParts(ms); return `${p.y}/${p.m}/${p.d} ${p.H}:${p.M}:${p.S}`; } };
 
 // In-memory session state only — cleared on refresh or sign-out.
 const session = {
@@ -37,6 +38,7 @@ const session = {
   selectedUtf8Ok: false,
   issuedPending: false,
   issuedVisible: true,
+  clockOffsetMs: 0,
 };
 
 /* ---------- DOM helpers ---------- */
@@ -119,7 +121,7 @@ function formatDuration(ms) {
 }
 
 function updateClocks() {
-  const now = Date.now();
+  const now = Date.now() + session.clockOffsetMs;
   const nextFreeze = Math.floor((now + OFFSET_MS) / DAY_MS) * DAY_MS - OFFSET_MS + DAY_MS;
   const countdown = formatDuration(nextFreeze - now);
   const clock = clockFormatter.format(now);
@@ -151,6 +153,11 @@ async function api(path, { method = 'GET', data, contentType = 'application/json
     response = await fetch(`./api/${path}`, { method, headers, credentials: 'omit', redirect: 'error', body });
   } catch {
     throw new ApiError('无法连接托管服务器，请检查网络或稍后重试', 0);
+  }
+  const serverMs = Date.parse(response.headers.get('date') || '');
+  if (Number.isFinite(serverMs)) {
+    const diff = serverMs - Date.now();
+    session.clockOffsetMs = Math.abs(diff) > 2000 ? diff : 0;
   }
   let payload = null;
   try {
@@ -261,7 +268,7 @@ function renderProfile(profile) {
   $('team-sub').replaceChildren(
     profile.name ? `${groupLabel} · ` : '',
     '北京时间 ',
-    h('time', { id: 'ws-beijing-clock', text: clockFormatter.format(Date.now()) }),
+    h('time', { id: 'ws-beijing-clock', text: clockFormatter.format(Date.now() + session.clockOffsetMs) }),
   );
 
   const badge = $('membership-badge');
@@ -319,10 +326,10 @@ function renderPipeline(profile) {
   badge.hidden = false;
   text.textContent = detail;
 
-  const errs = profile.errors || {};
+  const published = profile.errors !== null && profile.errors !== undefined;
+  const errs = published ? profile.errors : {};
   const known = ['timeout', 'exception', 'invalid'];
   const total = Object.values(errs).reduce((acc, n) => acc + n, 0);
-  const published = Object.keys(errs).length > 0;
   const totalEl = $('kpi-errors-total');
   totalEl.textContent = published ? String(total) : '—';
   totalEl.classList.toggle('tone-neg', total > 0);
@@ -437,10 +444,19 @@ async function inspectSelectedFile(file) {
 
   const utf8El = $('check-utf8');
   const shaEl = $('check-sha256');
-  shaEl.textContent = '计算中…';
   shaEl.title = '';
   $('submit-strategy-btn').disabled = true;
 
+  if (!sizeOk) {
+    utf8El.textContent = size === 0 ? '✕ 文件为空' : '— 已跳过（超过 32 KiB 上限）';
+    utf8El.className = size === 0 ? 'check-bad' : 'muted';
+    shaEl.textContent = '—';
+    $('code-preview-text').textContent = size === 0 ? '文件为空。' : '文件超过 32,768 字节上限，未在浏览器中读取预览。';
+    $('submit-hint').textContent = size === 0 ? '文件为空，无法提交' : '文件超过 32 KiB 上限，请精简后再试';
+    return;
+  }
+
+  shaEl.textContent = '计算中…';
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (session.selectedFile !== file) return;
   session.selectedBytes = bytes;

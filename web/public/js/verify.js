@@ -87,7 +87,7 @@ function parsePublicKeyInput(rawText) {
 /**
  * Verify a downloaded proof envelope against user-supplied Ed25519 public key.
  */
-export async function verifyProofInBrowser(proof, rawKeyInput, expectedDay) {
+export async function verifyProofInBrowser(proof, rawKeyInput, expectedDay, expectedRows) {
   if (!globalThis.crypto?.subtle) {
     throw new Error('当前浏览器环境不支持 Web Crypto API，请改用离线 CLI 验证');
   }
@@ -129,6 +129,19 @@ export async function verifyProofInBrowser(proof, rawKeyInput, expectedDay) {
   }
   if (expectedDay && decoded.day !== expectedDay) {
     throw new Error(`签名日期不匹配：载荷为 ${decoded.day}，预期 ${expectedDay}`);
+  }
+  if (Array.isArray(expectedRows)) {
+    const signedRows = Array.isArray(decoded.rows) ? decoded.rows : [];
+    const same = signedRows.length === expectedRows.length && signedRows.every((r, idx) => {
+      const e = expectedRows[idx];
+      return e && r.group === e.group && r.rank === e.rank && r.score === e.score
+        && (r.name ?? null) === (e.name ?? null)
+        && (r.ref_score ?? null) === (e.ref_score ?? null)
+        && (r.ref_opp_score ?? null) === (e.ref_opp_score ?? null);
+    });
+    if (!same) {
+      throw new Error('签名载荷中的榜单行与页面当前展示数据不一致');
+    }
   }
 
   return {

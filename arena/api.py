@@ -79,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
     def body(self,limit,kind):
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length') or [])!=1:
             raise HTTPError(411,'需要固定请求长度')
-        if self.headers.get('Content-Type','').split(';',1)[0]!=kind:
+        if self.headers.get('Content-Type','').split(';',1)[0].strip().lower()!=kind:
             raise HTTPError(415,'请求类型不支持')
         size=self.headers['Content-Length']
         if not re.fullmatch(r'[0-9]{1,9}',size) or not 0<int(size)<=limit:
@@ -131,24 +131,26 @@ class Handler(BaseHTTPRequestHandler):
         raise HTTPError(404,'页面不存在')
     def dispatch(self,post):
         db=self.server.store
-        if self.path=='/admin' or self.path.startswith('/admin/'):
+        path=urlsplit(self.path).path
+        if path=='/admin' or path.startswith('/admin/'):
             return self.dispatch_admin(post)
-        if not post and self.path in ('/','/console.js','/console.css'):
+        if not post and path in ('/','/console.js','/console.css'):
             names={'/':('console.html','text/html'),'/console.js':('console.js','text/javascript'),
                    '/console.css':('console.css','text/css')}
-            name,kind=names[self.path]
+            name,kind=names[path]
             return self.response(200,(STATIC/name).read_bytes(),kind+'; charset=utf-8')
-        if not self.path.startswith('/api/'):
+        if not path.startswith('/api/'):
             raise HTTPError(404,'接口不存在')
-        if not self.server.limiter.allow('all',240):
+        client_ip=(self.headers.get('X-Real-IP') or self.client_address[0]).strip()[:64]
+        if not self.server.limiter.allow(('ip',client_ip),120) or not self.server.limiter.allow('all',1200):
             raise HTTPError(429,'请求过于频繁')
         def doc():
             j=json.loads(self.body(4096,'application/json'))
             if not isinstance(j,dict):
                 raise ValueError()
             return j
-        if post and self.path=='/api/enroll':
-            if not self.server.limiter.allow('enroll',30):
+        if post and path=='/api/enroll':
+            if not self.server.limiter.allow(('enroll',client_ip),15) or not self.server.limiter.allow('enroll_all',60):
                 raise HTTPError(429,'激活请求过于频繁，请稍后再试')
             body=doc()
             if set(body)!={'invite'} or not isinstance(body['invite'],str):
@@ -158,9 +160,9 @@ class Handler(BaseHTTPRequestHandler):
         if not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}',auth):
             raise PermissionError()
         team=db.authenticate(auth[7:])
-        if not post and self.path=='/api/me':
+        if not post and path=='/api/me':
             return self.response(200,db.console(team))
-        if post and self.path=='/api/name':
+        if post and path=='/api/name':
             body=doc()
             if set(body)!={'name'} or not isinstance(body['name'],str):
                 raise ValueError()
@@ -169,31 +171,31 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 raise HTTPError(400,str(error)) from None
             return self.response(200,{'name':name})
-        if post and self.path=='/api/membership':
+        if post and path=='/api/membership':
             body=doc()
             if set(body)!={'active'} or type(body['active']) is not bool:
                 raise ValueError()
             db.member(team,body['active'])
             return self.response(200,{'ok':True})
-        if post and self.path=='/api/restore':
+        if post and path=='/api/restore':
             body=doc()
             if set(body)!={'version'} or type(body['version']) is not int or not 1<=body['version']<2**63:
                 raise ValueError()
             db.restore(team,body['version'])
             return self.response(200,{'ok':True})
-        if post and self.path=='/api/delete':
+        if post and path=='/api/delete':
             if doc()!={'confirm':True}:
                 raise ValueError()
             db.retire(team)
             db.cleanup()
             return self.response(200,{'ok':True})
-        if post and self.path=='/api/strategy':
-            if not self.server.limiter.allow(('upload',team),4):
-                raise HTTPError(429,'本组提交过于频繁')
+        if post and path=='/api/strategy':
             code=self.body(MAX_SOURCE,'application/octet-stream')
             if not self.server.validation.acquire(blocking=False):
                 raise HTTPError(503,'验证队列繁忙，请稍后再试')
             try:
+                if not self.server.limiter.allow(('upload',team),4):
+                    raise HTTPError(429,'本组提交过于频繁')
                 validate(code,self.server.demo)
             except Rejected as e:
                 db.reject(team)

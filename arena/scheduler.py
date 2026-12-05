@@ -54,7 +54,7 @@ def seed_job(path, m, idx, demo, deadline):
             if digest(ref_src)!=ref['sha256']:
                 raise RuntimeError('frozen reference integrity failure')
             guests[REF_ID] = Guest(ref_src,demo,scope=None if demo else eval_scope(path))
-    live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,52)
+    live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,64)
     batch=_int_setting('ARENA_CHECKPOINT_MATCHES',16,1,128)
     pool=GuestPool(guests,live)
     def snapshot(column, value):
@@ -102,8 +102,15 @@ def evaluate(store,m,demo,parallel,deadline=None):
     if parallel==1:
         results=[seed_job(*a) for a in args]
     else:
-        with ProcessPoolExecutor(max_workers=parallel) as pool:
-            results=[f.result() for f in [pool.submit(seed_job,*a) for a in args]]
+        pool=ProcessPoolExecutor(max_workers=parallel)
+        try:
+            futures=[pool.submit(seed_job,*a) for a in args]
+            results=[f.result() for f in futures]
+        except BaseException:
+            pool.shutdown(wait=True,cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
     agg=sum if m['config']['aggregation']=='sum' else max
     # Aggregate only after all seeds have finished. No per-seed values go to the public service.
     scores={i:agg([r['scores'].get(str(i),r['scores'].get(i)) for r in results]) for i in students}
@@ -115,14 +122,26 @@ def evaluate(store,m,demo,parallel,deadline=None):
                 for k,n in counts.items():
                     errors[i][k]=errors[i].get(k,0)+n
     rows=rank(scores)
+    ref_errors_agg=None
     if m.get('reference'):
         ref_scores={i:sum(r['ref_scores'].get(str(i),r['ref_scores'].get(i)) for r in results) for i in students}
         ref_opp_scores={i:sum(r['ref_opp_scores'].get(str(i),r['ref_opp_scores'].get(i)) for r in results) for i in students}
         for row in rows:
             row['ref_score']=ref_scores[row['group']]
             row['ref_opp_score']=ref_opp_scores[row['group']]
+        ref_errors_agg={i:{} for i in (*students,REF_ID)}
+        for r in results:
+            for p,counts in (r.get('ref_errors') or {}).items():
+                i=int(p)
+                if i in ref_errors_agg:
+                    for k,n in counts.items():
+                        ref_errors_agg[i][k]=ref_errors_agg[i].get(k,0)+n
+        if ref_errors_agg.get(REF_ID):
+            print(f'warning: strong reference errors on {day}: {ref_errors_agg[REF_ID]}',file=sys.stderr,flush=True)
     result=dict(rows=rows,errors=errors,calls=sum(r['calls'] for r in results),
                 matches=sum(r['matches'] for r in results))
+    if ref_errors_agg is not None:
+        result['ref_errors']=ref_errors_agg
     with store.tx(True) as db:
         cur=db.execute("UPDATE runs SET status='ready',result=? WHERE day=? AND status='running'",(dump(result),day))
         if cur.rowcount != 1:
@@ -190,15 +209,20 @@ def revision(demo):
                 host_python=platform.python_version(),sandbox_image=image or None,
                 rules_version='arena-rules-2')
 
+def compatible_revision(frozen, current):
+    """Compare evaluation-critical revision fields; allow host Python patch bumps."""
+    keys=('code','release','mode','sandbox_image','rules_version')
+    return isinstance(frozen,dict) and all(frozen.get(k)==current.get(k) for k in keys)
+
 def tick(store,demo,at=None):
     """Short control-plane tick; never waits for or enters a seed worker."""
     ts=now() if at is None else at
     day=day_at(ts)
     try:
         store.freeze(day,DEFAULT,revision(demo),ts)
-    except (OSError,ValueError,RuntimeError):
+    except (OSError,ValueError,RuntimeError) as exc:
         # A failure freezing today must not block a previously ready release.
-        print('daily freeze failed; will retry',file=sys.stderr)
+        print(f'daily freeze failed ({type(exc).__name__}); will retry',file=sys.stderr)
     with store.tx(True) as db:
         first_kept=(date.fromisoformat(day)-timedelta(days=2)).isoformat()
         db.execute("UPDATE runs SET status='expired',result=NULL WHERE day<? AND status IN ('frozen','running')",
@@ -221,8 +245,8 @@ def tick(store,demo,at=None):
         for pending_day in attempts:
             try:
                 sync(store,pending_day,now() if at is None else ts,worker,token)
-            except (OSError,ValueError,RuntimeError):
-                print(f'public mirror sync failed for {pending_day}; will retry',file=sys.stderr)
+            except (OSError,ValueError,RuntimeError) as exc:
+                print(f'public mirror sync failed for {pending_day} ({type(exc).__name__}); will retry',file=sys.stderr)
     store.cleanup(ts)
 
 def work(store,demo,at=None):
@@ -242,7 +266,7 @@ def work(store,demo,at=None):
         if current < cutoff(candidate)+60_000_000:
             continue
         manifest=json.loads(row['manifest'])
-        if manifest['revision']!=release:
+        if not compatible_revision(manifest.get('revision'),release):
             print(f'frozen evaluator revision differs for {candidate}; restore pinned evaluator',file=sys.stderr)
             continue
         # Old runs get bounded slices and can never carry past midnight.

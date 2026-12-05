@@ -28,12 +28,14 @@ def main():
     p.add_argument('origin')
     p.add_argument('--local-demo',action='store_true')
     sub=p.add_subparsers(dest='cmd',required=True)
-    for cmd in ['enroll','me','join','leave','submit','restore','delete']:
+    for cmd in ['enroll','me','name','join','leave','submit','restore','delete']:
         a=sub.add_parser(cmd)
+        if cmd=='name':
+            a.add_argument('name',help='public team name (1-12 chars)')
         if cmd=='submit':
             a.add_argument('file')
         if cmd=='restore':
-            a.add_argument('version',type=int)
+            a.add_argument('version',type=int,help='global version id returned by me/submit (not seq)')
     o=p.parse_args()
     try:
         path=o.cmd
@@ -42,6 +44,8 @@ def main():
         mime='application/json'
         if o.cmd=='enroll':
             data={'invite':getpass.getpass('One-time invite: ')}
+        if o.cmd=='name':
+            data={'name':o.name}
         if o.cmd in ('join','leave'):
             path,data='membership',{'active':o.cmd=='join'}
         if o.cmd=='restore':
