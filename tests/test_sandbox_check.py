@@ -39,6 +39,8 @@ class SandboxCheck(unittest.TestCase):
                           (PermissionError(),'docker_cli_permission'),
                           (subprocess.TimeoutExpired(['docker'],10),'docker_daemon_unavailable'),
                           (result(err=b'Cannot connect to the Docker daemon',rc=1),'docker_daemon_unavailable'),
+                          (result(b'null\n',b'Cannot connect to the Docker daemon'),'docker_daemon_unavailable'),
+                          (result(b'null\n',b'permission denied: private socket path'),'docker_permission_denied'),
                           (result(err=b'permission denied: private socket path',rc=1),'docker_permission_denied')]:
             with self.subTest(code=code):
                 status,_ = self.check(info)

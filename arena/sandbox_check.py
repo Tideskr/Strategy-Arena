@@ -45,7 +45,8 @@ def check():
         return _result('docker_cli_permission','docker','当前账号无权执行 Docker CLI。',11)
     except (OSError, subprocess.TimeoutExpired):
         return _result('docker_daemon_unavailable','docker','无法在时限内访问 Docker；请检查 CLI、daemon 和 Docker context。',12)
-    if info.returncode:
+    # Docker may format a failed daemon response as null and exit successfully.
+    if info.returncode or (info.stdout.strip() == b'null' and info.stderr):
         if _permission(_output(info)):
             return _result('docker_permission_denied','docker','当前账号无权访问 Docker daemon；请用评测服务账号检查权限。',11)
         return _result('docker_daemon_unavailable','docker','Docker daemon 不可用；请检查服务和 Docker context。',12)
