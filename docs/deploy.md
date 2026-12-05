@@ -11,6 +11,8 @@
 
 在独立专用 Linux 主机安装 **Python 3.12**、**OpenSSL 3**、**Docker** 及经过验收的 **gVisor `runsc`**（参见 [gVisor 官方 Docker 安装指南](https://gvisor.dev/docs/user_guide/quick_start/docker/)）。
 
+创建系统账号 `arena` 和 `arena-publish`，各自使用同名主组。
+
 > [!CAUTION]
 > Docker 守护进程权限近似宿主机 root 权限，严禁向任何参赛者开放主机、Docker 或数据目录访问权限。
 
@@ -21,7 +23,7 @@
 ```sh
 (umask 077; openssl genpkey -algorithm Ed25519 -out /etc/strategy-arena/standings-ed25519.pem)
 chown arena-publish:arena-publish /etc/strategy-arena/standings-ed25519.pem
-runuser -u arena-publish -- python -m arena.signing public-key /etc/strategy-arena/standings-ed25519.pem > arena-public-key.json
+runuser -u arena-publish -g arena-publish -G arena -- python3.12 -m arena.signing public-key /etc/strategy-arena/standings-ed25519.pem > arena-public-key.json
 ```
 
 - 通过独立可信渠道向参与者公布 **公钥 JSON 及 `key_id` 指纹**。
@@ -71,7 +73,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 ## 3. 可信服务运行、守护与容量配置
 
 1. **安装代码与环境变量**：
-   - 创建系统账号 `arena` 和 `arena-publish`，各自使用同名主组。发布单元的补充组 `arena` 用于访问私库和冻结时读取参考策略。如配置参考策略文件，设置 `arena:arena` 和 `0640`。
+   - 发布单元的补充组 `arena` 用于访问私库和冻结时读取参考策略。如配置参考策略文件，设置 `arena:arena` 和 `0640`。
    - 将发布提交部署至仅 root 可写的 `/opt/strategy-arena`。将固定镜像记录为 `ARENA_SANDBOX_IMAGE=sha256:…`，提交 SHA 记录为 `ARENA_REVISION=…`，写入该发布目录下仅 root 可写且服务账号可读的 `release.env`。
    - 参照 [.env.example](../.env.example) 创建仅 root 可读的 `/etc/strategy-arena.env`，禁止在生产设 `ARENA_DEMO=1`。将 `/var/lib/strategy-arena` 设为 `arena:arena` 和 `2770`，SQLite 主文件及已有 WAL/SHM 设为 `arena:arena` 和 `0660`。新库需先创建空文件并设好权限。已有 `.tick.lock` 归 `arena-publish` 所有，`.work.lock` 归 `arena` 所有，各自使用 `0600`。
    - API 和评测账号 `arena` 通过限定命令管理 Arena 来宾。安装 `deploy/strategy-arena-docker` 到 `/usr/local/sbin/strategy-arena-docker`（`root:root`、`0755`），将 `deploy/sandbox-bin/docker` 设为可执行，并用 `visudo -cf` 检查 `deploy/strategy-arena-docker.sudoers` 后安装到 `/etc/sudoers.d/strategy-arena-docker`（`root:root`、`0440`）。移除 `arena` 的 `docker` 组权限。发布账号不需要任何 Docker 权限。
