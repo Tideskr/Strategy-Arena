@@ -44,6 +44,7 @@ const session = {
   pasteHint: '请先粘贴 Python 策略代码',
   pasteSeq: 0,
   pasteHashTimer: 0,
+  estimateTimer: 0,
   issuedPending: false,
   issuedVisible: true,
   clockOffsetMs: 0,
@@ -111,6 +112,19 @@ function shortHash(hex) {
 
 function vLabel(seq, id) {
   return `v${seq ?? id}`;
+}
+
+const MINUS = '\u2212';
+function formatSignedInt(n) {
+  if (n > 0) return `+${n.toLocaleString('zh-CN')}`;
+  if (n < 0) return `${MINUS}${(-n).toLocaleString('zh-CN')}`;
+  return '0';
+}
+function formatSignedFloat(n) {
+  const fixed = Math.abs(n).toFixed(2);
+  if (n > 0) return `+${fixed}`;
+  if (n < 0) return `${MINUS}${fixed}`;
+  return '0.00';
 }
 
 /* ---------- Theme (memory only, by design) ---------- */
@@ -249,6 +263,7 @@ function signOut(notice = '已退出登录，访问令牌已从页面内存清�
   session.token = '';
   session.profile = null;
   session.issuedPending = false;
+  stopEstimatePolling();
   clearSelectedFile();
   clearPastedCode();
   setUploadMode('file');
@@ -260,6 +275,10 @@ function signOut(notice = '已退出登录，访问令牌已从页面内存清�
   $('versions-body').replaceChildren();
   $('events-list').replaceChildren();
   $('submit-feedback').hidden = true;
+  $('estimate-status-box').hidden = true;
+  $('estimate-result-grid').hidden = true;
+  $('estimate-result-grid').replaceChildren();
+  $('estimate-footnote').hidden = true;
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   showAuthView(authError);
   if (notice) toast(notice);
@@ -287,8 +306,155 @@ function renderProfile(profile) {
   $('toggle-membership-btn').textContent = profile.active ? '暂停参赛' : '恢复参赛';
 
   renderPipeline(profile);
+  renderEstimate(profile);
   renderVersions(profile);
   renderEvents(profile.events);
+}
+
+function stopEstimatePolling() {
+  if (session.estimateTimer) {
+    window.clearInterval(session.estimateTimer);
+    session.estimateTimer = 0;
+  }
+}
+
+function ensureEstimatePolling() {
+  if (session.estimateTimer) return;
+  session.estimateTimer = window.setInterval(() => {
+    if (document.hidden || !session.token) return;
+    const st = session.profile?.estimate?.record?.status;
+    if (st !== 'queued' && st !== 'running') {
+      stopEstimatePolling();
+      return;
+    }
+    guarded(() => refreshProfile({ silent: true })).catch(() => {});
+  }, 5000);
+}
+
+function renderEstimate(profile) {
+  const est = profile.estimate;
+  const rec = est?.record || null;
+  const badge = $('estimate-badge');
+  const btn = $('run-estimate-btn');
+  const hint = $('estimate-hint');
+  const statusBox = $('estimate-status-box');
+  const grid = $('estimate-result-grid');
+  const foot = $('estimate-footnote');
+
+  const currentTag = profile.current !== null ? vLabel(profile.current_seq, profile.current) : null;
+  btn.textContent = currentTag ? `估算 ${currentTag} 今日排名` : '估算当前版本今日排名';
+  btn.disabled = !est?.available;
+
+  if (rec?.status === 'queued') {
+    badge.className = 'badge badge-dot badge-warn';
+    badge.textContent = '排队中';
+    hint.textContent = est.reason || '已加入串行队列';
+    const recTag = vLabel(rec.version_seq, rec.version);
+    const ahead = rec.queue_position > 0 ? `（前方 ${rec.queue_position} 个任务）` : '（即将开始）';
+    statusBox.className = 'callout';
+    statusBox.replaceChildren(h('span', null,
+      h('strong', { text: `${recTag} 已进入今日估榜队列${ahead}。` }),
+      ' 后台每分钟自动调度，通常需 10–60 秒，完成后本页将自动刷新结果。',
+    ));
+    statusBox.hidden = false;
+    grid.hidden = true;
+    foot.hidden = true;
+    ensureEstimatePolling();
+    return;
+  }
+
+  if (rec?.status === 'running') {
+    badge.className = 'badge badge-dot badge-accent';
+    badge.textContent = '估测中';
+    hint.textContent = est.reason || '正在隔离沙箱中估测';
+    const recTag = vLabel(rec.version_seq, rec.version);
+    statusBox.className = 'callout';
+    statusBox.replaceChildren(h('span', null,
+      h('strong', { text: `正在隔离沙箱中估测 ${recTag}…` }),
+      ' 完成后本页会自动显示估测位次与得分。',
+    ));
+    statusBox.hidden = false;
+    grid.hidden = true;
+    foot.hidden = true;
+    ensureEstimatePolling();
+    return;
+  }
+
+  stopEstimatePolling();
+
+  if (rec?.status === 'ready' && rec.result) {
+    const r = rec.result;
+    badge.className = 'badge badge-dot badge-ok';
+    badge.textContent = '今日已估测';
+    hint.textContent = est.reason || '今日估榜名额已使用（每组每日限 1 次）';
+    statusBox.hidden = true;
+
+    const errObj = r.errors || {};
+    const errTotal = Object.values(errObj).reduce((acc, n) => acc + n, 0);
+    const errParts = [`超时 ${errObj.timeout || 0}`, `异常 ${errObj.exception || 0}`, `非法返回 ${errObj.invalid || 0}`];
+    const rankSub = r.baseline_rank !== null && r.baseline_rank !== undefined
+      ? `今日正式第 ${r.baseline_rank} 名`
+      : '今日正式榜未参评';
+    const deltaPart = r.score_delta !== null && r.score_delta !== undefined
+      ? ` · 较今日 ${formatSignedInt(r.score_delta)}`
+      : '';
+    const cells = [
+      h('div', { className: 'estimate-cell' },
+        h('span', { className: 'stat-label', text: '估测排名' }),
+        h('span', { className: 'stat-value num', text: `第 ${r.rank} / ${r.total_groups} 名` }),
+        h('span', { className: 'stat-foot', text: rankSub }),
+      ),
+      h('div', { className: 'estimate-cell' },
+        h('span', { className: 'stat-label', text: '估测总分' }),
+        h('span', { className: `stat-value num${r.score < 0 ? ' tone-neg' : ''}`, text: formatSignedInt(r.score) }),
+        h('span', { className: 'stat-foot num', text: `场均 ${formatSignedFloat(r.avg)}${deltaPart}` }),
+      ),
+    ];
+    if (r.ref_games > 0 && typeof r.ref_score === 'number') {
+      const refSelf = r.ref_score / r.ref_games;
+      const refOpp = typeof r.ref_opp_score === 'number' ? r.ref_opp_score / r.ref_games : null;
+      const refStr = refOpp !== null ? `${formatSignedFloat(refSelf)} / ${formatSignedFloat(refOpp)}` : formatSignedFloat(refSelf);
+      cells.push(h('div', { className: 'estimate-cell' },
+        h('span', { className: 'stat-label', text: '估测对强基准' }),
+        h('span', { className: `stat-value num${refSelf < 0 ? ' tone-neg' : ''}`, text: refStr }),
+        h('span', { className: 'stat-foot', text: `${r.ref_name || '强基准'} · ${r.ref_games} 场` }),
+      ));
+    }
+    cells.push(h('div', { className: 'estimate-cell' },
+      h('span', { className: 'stat-label', text: '估测运行错误' }),
+      h('span', { className: `stat-value num${errTotal > 0 ? ' tone-neg' : ''}`, text: String(errTotal) }),
+      h('span', { className: 'stat-foot', text: errParts.join(' · ') }),
+    ));
+    grid.replaceChildren(...cells);
+    grid.hidden = false;
+
+    const modeLabel = r.mode === 'exact' ? '小规模全量精算' : '均值场增量近似';
+    const recTag = vLabel(r.version_seq, r.version);
+    foot.textContent = `估测版本 ${recTag} · 复用今日 ${r.seed_count} 个种子 · ${modeLabel}（共 ${r.roster_size} 方）· 仅供参考，不上公开榜，以次日 08:00 正式榜为准。`;
+    foot.hidden = false;
+    return;
+  }
+
+  if (rec?.status === 'failed') {
+    badge.className = 'badge badge-warn';
+    badge.textContent = '可重试';
+    hint.textContent = est?.available ? '上次估榜中断，未消耗今日名额，可重试' : (est?.reason || '');
+    statusBox.className = 'callout callout-bad';
+    statusBox.replaceChildren(strokeIcon(ICON_X), h('span', { text: rec.error || '估榜执行中断，未消耗今日名额。' }));
+    statusBox.hidden = false;
+    grid.hidden = true;
+    foot.hidden = true;
+    return;
+  }
+
+  badge.className = 'badge badge-outline';
+  badge.textContent = est?.available ? '今日可用 · 1 次' : '每日 1 次';
+  hint.textContent = est?.available
+    ? `北京时间 ${est.window || '08:00–23:30'} 开放；${est.mode === 'exact' ? '当前人数较少将执行全量精算' : '将采用均值场增量近似'}（仅消耗今日 1 次名额）`
+    : (est?.reason || '暂不可用');
+  statusBox.hidden = true;
+  grid.hidden = true;
+  foot.hidden = true;
 }
 
 function renderPipeline(profile) {
@@ -726,6 +892,32 @@ async function handleToggleMembership() {
   }
 }
 
+async function handleRequestEstimate() {
+  const est = session.profile?.estimate;
+  if (!est?.available || session.profile?.current === null) return;
+  const tag = vLabel(session.profile.current_seq, session.profile.current);
+  const ok = await confirmDialog({
+    title: `估算 ${tag} 今日大致排名？`,
+    desc: `将使用当前生效版本 ${tag} 对照今日已公布场次在隔离沙箱中异步估测。每组每日仅限 1 次（不上公开榜、不暴露单场对手分），结果仅供参考。`,
+    ok: '开始估算',
+  });
+  if (!ok) return;
+  const button = $('run-estimate-btn');
+  setBusy(button, true);
+  try {
+    await guarded(async () => {
+      await api('estimate', { method: 'POST', data: {} });
+      await refreshProfile({ silent: true });
+      toast('已加入今日估榜队列，完成后自动更新', 'success');
+    });
+  } catch (err) {
+    toast(err.message, 'error');
+  } finally {
+    if (button.isConnected) setBusy(button, false);
+    if (session.profile) renderEstimate(session.profile);
+  }
+}
+
 async function handleSubmitStrategy() {
   const sub = activeSubmission();
   if (!sub.ready || !sub.bytes) return;
@@ -1006,6 +1198,7 @@ function bindEvents() {
     $('dropzone').focus();
   });
   $('submit-strategy-btn').addEventListener('click', handleSubmitStrategy);
+  $('run-estimate-btn').addEventListener('click', handleRequestEstimate);
 
   // Delete flow (native <dialog> provides focus trap, Esc and inert background).
   const deleteModal = $('delete-modal');

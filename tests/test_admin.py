@@ -213,3 +213,22 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(code, 401)
         self.assertEqual(self.request('/api/enroll', {'invite': 'invalid'}, **{'X-Real-IP': '198.51.100.1'})[0], 429)
         self.assertEqual(self.request('/api/enroll', {'invite': 'invalid'}, **{'X-Real-IP': '198.51.100.2'})[0], 401)
+
+        # Estimate endpoint: 409 before 08:00, 202 after 08:00, 409 on duplicate request same day.
+        tok55 = {'Authorization': 'Bearer ' + enrolled['token'], 'X-Real-IP': '198.51.100.20'}
+        with self.store.tx(True) as db:
+            db.execute("UPDATE runs SET result=? WHERE day=?",
+                       (json.dumps({'rows': [{'group': 55, 'score': 10, 'rank': 1}, {'group': 56, 'score': 5, 'rank': 2}],
+                                    'errors': {'55': {}, '56': {}}}), day))
+        with patch('arena.store.now', return_value=cutoff(day, 7)):
+            self.assertEqual(self.request('/api/estimate', {}, **tok55)[0], 409)
+        with patch('arena.store.now', return_value=cutoff(day, 9)):
+            code, raw = self.request('/api/estimate', {}, **tok55)
+            self.assertEqual(code, 202)
+            est = json.loads(raw)
+            self.assertEqual(est['record']['status'], 'queued')
+            self.assertEqual(est['record']['mode'], 'exact')
+            self.assertEqual(self.request('/api/estimate', {}, **tok55)[0], 409)
+            code, me_raw = self.request('/api/me', **tok55)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(me_raw)['estimate']['record']['status'], 'queued')

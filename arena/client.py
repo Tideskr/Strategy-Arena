@@ -28,7 +28,7 @@ def main():
     p.add_argument('origin')
     p.add_argument('--local-demo',action='store_true')
     sub=p.add_subparsers(dest='cmd',required=True)
-    for cmd in ['enroll','me','name','join','leave','submit','restore','delete']:
+    for cmd in ['enroll','me','name','join','leave','submit','restore','estimate','delete']:
         a=sub.add_parser(cmd)
         if cmd=='name':
             a.add_argument('name',help='public team name (1-12 chars)')
@@ -50,6 +50,8 @@ def main():
             path,data='membership',{'active':o.cmd=='join'}
         if o.cmd=='restore':
             data={'version':o.version}
+        if o.cmd=='estimate':
+            data={}
         if o.cmd=='delete':
             if input('Type DELETE to revoke access and request source deletion: ')!='DELETE':
                 return

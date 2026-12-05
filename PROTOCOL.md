@@ -16,11 +16,12 @@
 |---|---|---|
 | `POST /api/enroll` | `application/json`: `{"invite": "..."}` | `201 {"group": N, "token": "..."}`；一次性邀请码，使用后立即失效 |
 | `POST /api/strategy` | `application/octet-stream`（原始 UTF-8 字节，≤ 32 KiB） | `201 {"id": N, "seq": K, "sha256": "..."}`；校验未通过返回 `422` 并保留原有效版本 |
-| `GET /api/me` | 无 | 返回本组参赛状态、公开组名（`name`）、当前生效版本（`current`/`current_seq`）、今日冻结版本（含 `seq`）、留存版本历史（含 `seq`）、最近提交日志及 08:00 后公布的本组分类错误（未公布/未参评时为 `null`，零错误为 `{}`） |
+| `GET /api/me` | 无 | 返回本组参赛状态、公开组名（`name`）、当前生效版本（`current`/`current_seq`）、今日冻结版本（含 `seq`）、留存版本历史（含 `seq`）、最近提交日志、08:00 后公布的本组分类错误（未公布/未参评时为 `null`，零错误为 `{}`）以及今日估榜状态与结果（`estimate`） |
 | `POST /api/name` | `application/json`: `{"name": "..."}` | `200 {"name": "..."}`；设置 1–12 字符公开组名，于下次 `00:00` 冻结生效 |
 | `POST /api/membership` | `application/json`: `{"active": boolean}` | 切换参赛开关，于下次北京时间 `00:00` 冻结时生效 |
 | `POST /api/restore` | `application/json`: `{"version": id}` | 仅限恢复本组留存版本，于下次冻结时生效 |
-| `POST /api/delete` | `application/json`: `{"confirm": true}` | 立即撤销访问令牌并清除事件日志，按保留规则清理留存源码 |
+| `POST /api/estimate` | `application/json`: `{}` | `202` 将当前生效版本加入当日增量估榜串行队列（每组每日限 1 次，北京时间 `08:00–23:30` 开放；超限或不可用返回 `409`）；估榜结果仅本组可见、不上公开榜 |
+| `POST /api/delete` | `application/json`: `{"confirm": true}` | 立即撤销访问令牌并清除事件与估榜日志，按保留规则清理留存源码 |
 
 ### 冻结事务与断点恢复
 

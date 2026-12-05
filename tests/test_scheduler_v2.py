@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 from arena.engine import config_of, run
 from arena.sandbox import EXAMPLES
-from arena.scheduler import _run_locked, compatible_revision, evaluate, publish_payload, revision, tick, work
-from arena.store import Store, cutoff
+from arena.scheduler import _run_locked, compatible_revision, evaluate, publish_payload, revision, run_estimate, tick, work
+from arena.store import EstimateConflict, Store, cutoff
 
 DAY = '2026-11-29'
 PREVIOUS = '2026-11-28'
@@ -223,6 +223,75 @@ class ControlAndWork(unittest.TestCase):
         with patch('arena.store.now',return_value=cutoff(DAY,9)):
             overview=self.store.admin_overview()
         self.assertEqual(overview['runs'][0]['ref_error_count'],3)
+
+    def test_estimate_lifecycle_exact_mean_field_and_guardrails(self):
+        cfg=config_of({'rounds':2,'seed_count':1,'fixed_seeds':[17],'reference':{'name':'tft'}})
+        m=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        evaluate(self.store,m,True,1)
+        # Before 08:00: cannot request estimate.
+        with self.assertRaises(EstimateConflict):
+            self.store.request_estimate(1,cutoff(DAY,7))
+        # After 23:30: cannot request estimate.
+        with self.assertRaises(EstimateConflict):
+            self.store.request_estimate(1,cutoff(DAY,23)+31*MINUTE)
+        # Submit a new strategy after freeze and request exact estimate at 09:00.
+        self.store.submit(1,EXAMPLES['alld'],cutoff(DAY,9)-1)
+        queued=self.store.request_estimate(1,cutoff(DAY,9))
+        self.assertEqual(queued['record']['status'],'queued')
+        self.assertEqual(queued['record']['mode'],'exact')
+        # Duplicate request on same day must be rejected.
+        with self.assertRaises(EstimateConflict):
+            self.store.request_estimate(1,cutoff(DAY,9)+1)
+        # Worker runs queued estimate during daytime window.
+        work(self.store,True,cutoff(DAY,9)+2)
+        with patch('arena.store.now',return_value=cutoff(DAY,9)+3):
+            console=self.store.console(1)
+        rec=console['estimate']['record']
+        self.assertEqual(rec['status'],'ready')
+        self.assertEqual(rec['mode'],'exact')
+        self.assertGreater(rec['result']['score'],rec['result']['baseline_score'])
+        self.assertEqual(rec['result']['rank'],1)
+        self.assertIn('ref_score',rec['result'])
+        self.assertFalse(console['estimate']['available'])
+
+        # Failed estimate does not consume daily quota and allows retry.
+        self.store.request_estimate(2,cutoff(DAY,10))
+        with patch('arena.scheduler.preflight',side_effect=RuntimeError('transient')), redirect_stderr(io.StringIO()):
+            run_estimate(self.store,DAY,2,True)
+        with patch('arena.store.now',return_value=cutoff(DAY,10)+1):
+            c2=self.store.console(2)
+        self.assertEqual(c2['estimate']['record']['status'],'failed')
+        self.assertTrue(c2['estimate']['available'])
+        retried=self.store.request_estimate(2,cutoff(DAY,10)+2)
+        self.assertEqual(retried['record']['status'],'queued')
+        # Past 23:35 window, work() cancels queued estimates cleanly.
+        work(self.store,True,cutoff(DAY,23)+36*MINUTE)
+        with patch('arena.store.now',return_value=cutoff(DAY,23)+37*MINUTE):
+            self.assertEqual(self.store.console(2)['estimate']['record']['status'],'failed')
+
+        # Mean-field mode (>10 players): verify round_snapshots stays out of runs.result & publish_payload.
+        day2=(date.fromisoformat(DAY)+timedelta(days=1)).isoformat()
+        for team in range(3,12):
+            self.store.enroll(self.store.invite(team),cutoff(day2)-2)
+            self.store.submit(team,EXAMPLES['tft' if team%2 else 'allc'],cutoff(day2)-1)
+        m2=self.store.freeze(day2,config_of({'rounds':2,'seed_count':1,'fixed_seeds':[23]}),self.rev,cutoff(day2))
+        evaluate(self.store,m2,True,1)
+        with self.store.tx() as db:
+            run_row=db.execute('SELECT * FROM runs WHERE day=?',(day2,)).fetchone()
+            self.assertNotIn('round_snapshots',json.loads(run_row['result']))
+            pub=publish_payload(m2,run_row,cutoff(day2,8))
+            self.assertNotIn('round_snapshots',pub)
+            seed_obj=json.loads(db.execute('SELECT result FROM seeds WHERE day=? AND idx=0',(day2,)).fetchone()[0])
+            self.assertIn('round_snapshots',seed_obj)
+        self.store.submit(3,EXAMPLES['alld'],cutoff(day2,9)-1)
+        q3=self.store.request_estimate(3,cutoff(day2,9))
+        self.assertEqual(q3['record']['mode'],'mean_field')
+        work(self.store,True,cutoff(day2,9)+1)
+        with patch('arena.store.now',return_value=cutoff(day2,9)+2):
+            r3=self.store.console(3)['estimate']['record']
+        self.assertEqual(r3['status'],'ready')
+        self.assertEqual(r3['mode'],'mean_field')
+        self.assertEqual(r3['result']['total_groups'],11)
 
 
 if __name__ == '__main__':

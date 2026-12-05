@@ -11,7 +11,7 @@ import time
 from urllib.parse import urlsplit
 
 from .sandbox import MAX_SOURCE, Rejected, SandboxUnavailable, preflight, validate
-from .store import InviteConflict, Store, dump
+from .store import EstimateConflict, InviteConflict, Store, dump
 
 STATIC=Path(__file__).with_name('static')
 class Limiter:
@@ -189,6 +189,13 @@ class Handler(BaseHTTPRequestHandler):
             db.retire(team)
             db.cleanup()
             return self.response(200,{'ok':True})
+        if post and path=='/api/estimate':
+            if doc()!={}:
+                raise ValueError()
+            try:
+                return self.response(202,db.request_estimate(team))
+            except EstimateConflict as e:
+                raise HTTPError(409,str(e)) from None
         if post and path=='/api/strategy':
             code=self.body(MAX_SOURCE,'application/octet-stream')
             if not self.server.validation.acquire(blocking=False):

@@ -241,6 +241,25 @@
             </div>
           </section>
 
+          <section class="card" aria-labelledby="estimate-heading">
+            <div class="card-head">
+              <div>
+                <h2 id="estimate-heading" class="card-title">今日估算排名</h2>
+                <p class="card-sub">用当前生效版本对照今日已公布场次做增量估测，结果仅本组可见、不上公开榜。</p>
+              </div>
+              <span id="estimate-badge" class="badge badge-outline">每日 1 次</span>
+            </div>
+            <div class="card-body stack">
+              <div class="submit-row">
+                <button id="run-estimate-btn" class="btn btn-secondary" type="button" disabled>估算当前版本今日排名</button>
+                <span id="estimate-hint" class="hint">加载中…</span>
+              </div>
+              <div id="estimate-status-box" class="callout" role="status" hidden></div>
+              <div id="estimate-result-grid" class="estimate-grid" hidden></div>
+              <p id="estimate-footnote" class="hint" hidden></p>
+            </div>
+          </section>
+
           <section class="card" aria-labelledby="versions-heading">
             <div class="card-head">
               <div>

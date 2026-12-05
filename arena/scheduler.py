@@ -10,10 +10,10 @@ import sys
 import urllib.request
 from urllib.parse import urlsplit
 
-from .engine import DEFAULT, config_of, rank, run
+from .engine import DEFAULT, config_of, estimate_seed, rank, run
 from .pool import GuestPool
 from .sandbox import EXAMPLES, Guest, SandboxUnavailable, preflight, verify_evaluator_clear
-from .store import Store, cutoff, day_at, digest, dump, now
+from .store import ESTIMATE_EXACT_LIMIT, Store, cutoff, day_at, digest, dump, now
 
 def _int_setting(name, default, low, high):
     try:
@@ -74,7 +74,7 @@ def seed_job(path, m, idx, demo, deadline):
     try:
         result=run(guests,call,m['seeds'][idx],m['config'],state,
                    lambda value: snapshot('state', value),batch,
-                   ref_id=REF_ID if ref else None)
+                   ref_id=REF_ID if ref else None,record_snapshots=True)
     finally:
         pool.close()
     snapshot('result', result)
@@ -147,6 +147,152 @@ def evaluate(store,m,demo,parallel,deadline=None):
         if cur.rowcount != 1:
             raise TimeoutError('run no longer active')
     return result
+
+def run_estimate(store, day, team, demo, deadline=None):
+    """Execute one queued once-per-day rank estimate for a team against day's frozen roster."""
+    with store.tx(True) as db:
+        est=db.execute('SELECT * FROM estimates WHERE day=? AND team=?',(day,team)).fetchone()
+        if not est or est['status']!='queued':
+            return None
+        run_row=db.execute('SELECT manifest,status,result FROM runs WHERE day=?',(day,)).fetchone()
+        if not run_row or run_row['status']!='ready' or not run_row['result']:
+            db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                       (now(),'今日正式场次尚未就绪，未消耗今日名额',day,team))
+            return None
+        manifest=json.loads(run_row['manifest'])
+        run_result=json.loads(run_row['result'])
+        ver=db.execute('SELECT code,hash FROM versions WHERE team=? AND id=?',(team,est['version'])).fetchone()
+        if not ver or ver['code'] is None:
+            db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                       (now(),'目标版本源码不可用，请重新提交后再试',day,team))
+            return None
+        version_seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,est['version'])).fetchone()[0]
+        sources={team: ver['code']}
+        for p,meta in manifest['players'].items():
+            pid=int(p)
+            if pid==team:
+                continue
+            if 'example' in meta:
+                src=EXAMPLES[meta['example']]
+            else:
+                prow=db.execute('SELECT code FROM versions WHERE team=? AND id=?',(pid,meta['version'])).fetchone()
+                src=prow[0] if prow else None
+            if src is None or digest(src)!=meta['sha256']:
+                db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                           (now(),'今日场次冻结源码不完整，暂无法估榜',day,team))
+                return None
+            sources[pid]=src
+        ref=manifest.get('reference')
+        ref_src=None
+        if ref:
+            ref_src=Path(ref['path']).read_bytes() if ref.get('path') else EXAMPLES[ref['example']]
+            if digest(ref_src)!=ref['sha256']:
+                db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                           (now(),'强基准源码校验失败，暂无法估榜',day,team))
+                return None
+        roster_ids=sorted(sources)
+        mode='exact' if len(roster_ids)<=ESTIMATE_EXACT_LIMIT else 'mean_field'
+        seed_snaps=[]
+        if mode=='mean_field':
+            seed_rows=db.execute('SELECT idx,result FROM seeds WHERE day=? ORDER BY idx',(day,)).fetchall()
+            if len(seed_rows)!=len(manifest['seeds']):
+                db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                           (now(),'今日场次缺少分轮历史快照，明日 08:00 后可用',day,team))
+                return None
+            for sr in seed_rows:
+                obj=json.loads(sr['result']) if sr['result'] else {}
+                if 'round_snapshots' not in obj:
+                    db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                               (now(),'今日场次缺少分轮历史快照，明日 08:00 后可用',day,team))
+                    return None
+                seed_snaps.append(obj)
+        db.execute("UPDATE estimates SET status='running',mode=?,error=NULL WHERE day=? AND team=?",(mode,day,team))
+
+    try:
+        if not demo:
+            verify_evaluator_clear(eval_scope(store.path))
+        preflight(demo)
+        scope=None if demo else eval_scope(store.path)
+        guests={pid: Guest(src,demo,scope=scope) for pid,src in sources.items()}
+        if ref_src is not None:
+            guests[REF_ID]=Guest(ref_src,demo,scope=scope)
+        live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,64)
+        pool=GuestPool(guests,live)
+        def call(i,a,seed):
+            if deadline is not None and now()>=deadline:
+                raise TimeoutError('estimate lease ended')
+            return pool.call(i,a,seed)
+        seed_scores, seed_errors, seed_ref, seed_ref_opp = [], [], [], []
+        try:
+            for idx,seed in enumerate(manifest['seeds']):
+                if deadline is not None and now()>=deadline:
+                    raise TimeoutError('estimate lease ended')
+                if mode=='exact':
+                    res=run(guests,call,seed,manifest['config'],ref_id=REF_ID if ref else None)
+                    seed_scores.append(res['scores'].get(team,0))
+                    seed_errors.append(res['errors'].get(team,{}))
+                    if ref:
+                        seed_ref.append(res['ref_scores'].get(team,0))
+                        seed_ref_opp.append(res['ref_opp_scores'].get(team,0))
+                else:
+                    snap=seed_snaps[idx]
+                    res=estimate_seed(team,guests,call,seed,manifest['config'],snap['round_snapshots'],
+                                      ref_id=REF_ID if ref else None,ref_snapshots=snap.get('ref_snapshots'))
+                    seed_scores.append(res['score'])
+                    seed_errors.append(res['errors'])
+                    if ref:
+                        seed_ref.append(res['ref_score'])
+                        seed_ref_opp.append(res['ref_opp_score'])
+        finally:
+            pool.close()
+
+        cfg=manifest['config']
+        n_seeds=len(manifest['seeds'])
+        agg=sum if cfg['aggregation']=='sum' else max
+        seed_factor=n_seeds if cfg['aggregation']=='sum' else 1
+        raw_score=agg(seed_scores)
+        errors={}
+        for counts in seed_errors:
+            for k,n in counts.items():
+                errors[k]=errors.get(k,0)+n
+        orig_students=sum('version' in v for v in manifest['players'].values())
+        base_weight=sum(cfg['baselines'].values())
+        base_games=((orig_students-1)+base_weight)*cfg['rounds']*seed_factor
+        est_students=sum(1 for pid in roster_ids if pid<10000)
+        est_games=((est_students-1)+base_weight)*cfg['rounds']*seed_factor
+        avg=raw_score/est_games if est_games else 0.0
+        comparable_score=raw_score if est_games==base_games else round(avg*base_games)
+        rows=run_result.get('rows') or []
+        old_row=next((r for r in rows if r['group']==team),None)
+        others=[r['score'] for r in rows if r['group']!=team]
+        est_rank=1+sum(1 for s in others if s>comparable_score)
+        total_groups=len(others)+1
+        baseline_score=old_row['score'] if old_row else None
+        baseline_rank=old_row['rank'] if old_row else None
+        score_delta=(comparable_score-baseline_score) if baseline_score is not None else None
+        out=dict(
+            day=day, version=est['version'], version_seq=version_seq, mode=mode,
+            score=comparable_score, avg=round(avg,4),
+            rank=est_rank, total_groups=total_groups,
+            baseline_score=baseline_score, baseline_rank=baseline_rank, score_delta=score_delta,
+            errors=errors, games=est_games, seed_count=n_seeds, roster_size=len(roster_ids),
+        )
+        if ref:
+            out['ref_name']=ref['name']
+            out['ref_score']=sum(seed_ref)
+            out['ref_opp_score']=sum(seed_ref_opp)
+            out['ref_games']=cfg['rounds']*n_seeds
+        with store.tx(True) as db:
+            db.execute("UPDATE estimates SET status='ready',finished=?,result=?,error=NULL WHERE day=? AND team=?",
+                       (now(),dump(out),day,team))
+        return out
+    except Exception as exc:
+        print(f'estimate failed for {day} team {team}: {type(exc).__name__}',file=sys.stderr)
+        with store.tx(True) as db:
+            db.execute("""UPDATE estimates SET status='failed',finished=?,error=?
+                WHERE day=? AND team=? AND status='running'""",
+                (now(),f'估榜执行中断（{type(exc).__name__}），未消耗今日名额，可稍后重试',day,team))
+        return None
 
 def publish_payload(m,r,at):
     released=at>=m['publish_at']
@@ -279,6 +425,33 @@ def work(store,demo,at=None):
             evaluate(store,manifest,demo,parallel,lease if at is None else None)
         except Exception as exc:
             print(f'retryable evaluation failure for {candidate}: {type(exc).__name__}',file=sys.stderr)
+    # Only process daytime once-per-day rank estimates when no official run is pending.
+    if pending:
+        return
+    current=now() if at is None else ts
+    with store.tx(True) as db:
+        # Expire stale estimates from prior days and recover crashed running estimates under .work.lock.
+        db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day<? AND status IN ('queued','running')",
+                   (current,'已跨日，未完成估榜已自动取消',day))
+        if current>=cutoff(day,23)+35*60_000_000:
+            db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND status IN ('queued','running')",
+                       (current,'接近 00:00 冻结窗口，估榜已自动停止，未消耗明日名额',day))
+            return
+        db.execute("UPDATE estimates SET status='queued' WHERE day=? AND status='running'",(day,))
+    if current<cutoff(day,8):
+        return
+    for _ in range(5):
+        current=now() if at is None else ts
+        if current>=cutoff(day,23)+35*60_000_000:
+            break
+        with store.tx() as db:
+            if db.execute("SELECT 1 FROM runs WHERE day BETWEEN ? AND ? AND status IN ('frozen','running')",(first_kept,day)).fetchone():
+                break
+            nxt=db.execute("SELECT team FROM estimates WHERE day=? AND status='queued' ORDER BY created ASC LIMIT 1",(day,)).fetchone()
+        if not nxt:
+            break
+        est_lease=min(cutoff(day,23)+45*60_000_000, current+10*60_000_000)
+        run_estimate(store,day,nxt['team'],demo,est_lease if at is None else None)
 
 def _run_locked(store, action, demo):
     # Separate roles on the same database. A stuck evaluator cannot keep the

@@ -1,6 +1,6 @@
 import json
 import unittest
-from arena.engine import config_of, run, rank, PAYOUT
+from arena.engine import config_of, estimate_seed, run, rank, PAYOUT
 from arena.guest import load, execute
 
 class Engine(unittest.TestCase):
@@ -139,3 +139,46 @@ class Engine(unittest.TestCase):
         h=(('m',)*25,)*20
         self.assertIn(execute(code,(0,0,1,(),2,(),PAYOUT,h,h),7),('c','b'))
         self.assertEqual(execute(code,(0,24,1,('c',)*24,2,('c',)*24,PAYOUT,h,h),7),'b')
+    def test_round_snapshots_and_estimate_seed_identity_and_accuracy(self):
+        # 1. Under history='round', estimate_seed on the unchanged target must match run() bit-for-bit,
+        #    including across checkpoint resume and ref_id exhibition.
+        cfg_round=config_of({'rounds':4,'mask':0.2,'history':'round','schedule':'shuffle','reference':{'name':'tft'}})
+        roster=list(range(1,15))
+        def mixed(i,a,s):
+            if i==20000:
+                return ('b' if a[5] and a[5][-1]=='b' else 'c'),None
+            kind=i%4
+            if kind==0: return 'c',None
+            if kind==1: return 'b',None
+            if kind==2: return ('b' if a[5] and a[5][-1]=='b' else 'c'),None
+            # Reputation-sensitive: defects if opponent defected >30% in visible history.
+            opp_self=a[7]
+            seen=[m for row in opp_self for m in row if m!='m']
+            if seen and seen.count('b')/len(seen)>0.3:
+                return 'b',None
+            return ('b' if a[5] and a[5][-1]=='b' else 'c'),None
+        frames=[]
+        full=run([*roster,20000],mixed,777,cfg_round,checkpoint=lambda f:frames.append(json.loads(json.dumps(f))),
+                 checkpoint_matches=20,ref_id=20000,record_snapshots=True)
+        resumed=run([*roster,20000],mixed,777,cfg_round,start=frames[1],ref_id=20000,record_snapshots=True)
+        self.assertEqual(full['scores'],resumed['scores'])
+        self.assertEqual(full['round_snapshots'],resumed['round_snapshots'])
+        for target in (1,3,4,7):
+            est=estimate_seed(target,[*roster,20000],mixed,777,cfg_round,full['round_snapshots'],
+                              ref_id=20000,ref_snapshots=full['ref_snapshots'])
+            self.assertEqual(est['score'],full['scores'][target])
+            self.assertEqual(est['ref_score'],full['ref_scores'][target])
+            self.assertEqual(est['ref_opp_score'],full['ref_opp_scores'][target])
+        # 2. Under history='immediate' on a 24-player league, swapping target's strategy produces
+        #    a mean-field estimate closely matching a true full re-run.
+        cfg_imm=config_of({'rounds':4,'mask':0.2,'history':'immediate','schedule':'shuffle'})
+        roster24=list(range(1,25))
+        base=run(roster24,mixed,999,cfg_imm,record_snapshots=True)
+        def swapped(i,a,s):
+            if i==4:
+                return 'b',None  # Switch group 4 from AllC to AllD
+            return mixed(i,a,s)
+        true_after=run(roster24,swapped,999,cfg_imm)
+        est_after=estimate_seed(4,roster24,swapped,999,cfg_imm,base['round_snapshots'])
+        rel_err=abs(est_after['score']-true_after['scores'][4])/max(1,abs(true_after['scores'][4]))
+        self.assertLess(rel_err,0.08)

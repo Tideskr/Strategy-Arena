@@ -12,6 +12,8 @@ import time
 
 SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
 TEAM_LIMIT = 47
+ESTIMATE_EXACT_LIMIT = 10
+ESTIMATE_CLOSE_OFFSET = 30 * 60_000_000  # 23:30 CST (30 min past 23:00)
 def now():
     return time.time_ns()//1000
 
@@ -40,14 +42,19 @@ CREATE TABLE IF NOT EXISTS seeds(day TEXT NOT NULL, idx INTEGER NOT NULL, state 
 CREATE TABLE IF NOT EXISTS settings(at INTEGER PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS retired(team INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_invites(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, team INTEGER NOT NULL, action TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS estimates(day TEXT NOT NULL, team INTEGER NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL, mode TEXT, created INTEGER NOT NULL, finished INTEGER, result TEXT, error TEXT, PRIMARY KEY(day,team));
 CREATE INDEX IF NOT EXISTS idx_team_names_lookup ON team_names(team, at, seq);
 CREATE INDEX IF NOT EXISTS idx_membership_lookup ON membership(team, at, seq);
 CREATE INDEX IF NOT EXISTS idx_selected_lookup ON selected(team, at, seq);
 CREATE INDEX IF NOT EXISTS idx_versions_team_id ON versions(team, id);
 CREATE INDEX IF NOT EXISTS idx_events_team_id ON events(team, id);
+CREATE INDEX IF NOT EXISTS idx_estimates_queue ON estimates(status, created);
 """
 
 class InviteConflict(ValueError):
+    pass
+
+class EstimateConflict(ValueError):
     pass
 
 class Store:
@@ -170,7 +177,76 @@ class Store:
             db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,0)',(team,ts))
             db.execute('UPDATE teams SET token=NULL,invite=NULL WHERE id=?',(team,))
             db.execute('DELETE FROM events WHERE team=?',(team,))
+            db.execute('DELETE FROM estimates WHERE team=?',(team,))
+    def _estimate_state(self,db,team,ts):
+        today=day_at(ts)
+        rec=db.execute('SELECT * FROM estimates WHERE day=? AND team=?',(today,team)).fetchone()
+        record=None
+        if rec:
+            vseq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,rec['version'])).fetchone()[0]
+            qpos=0
+            if rec['status']=='queued':
+                ahead=db.execute("SELECT COUNT(*) FROM estimates WHERE day=? AND status='queued' AND created<?",(today,rec['created'])).fetchone()[0]
+                running=db.execute("SELECT COUNT(*) FROM estimates WHERE day=? AND status='running'",(today,)).fetchone()[0]
+                qpos=ahead+running
+            record=dict(day=rec['day'],version=rec['version'],version_seq=vseq,status=rec['status'],mode=rec['mode'],
+                        created=rec['created'],finished=rec['finished'],queue_position=qpos,
+                        result=json.loads(rec['result']) if rec['result'] else None,error=rec['error'])
+        active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
+        current=db.execute("""SELECT s.version FROM selected s JOIN versions v ON v.id=s.version
+            WHERE s.team=? AND v.code IS NOT NULL ORDER BY s.at DESC,s.seq DESC LIMIT 1""",(team,)).fetchone()
+        current_id=current[0] if current else None
+        run_row=db.execute('SELECT manifest,status,result FROM runs WHERE day=?',(today,)).fetchone()
+        available,reason,mode=False,None,None
+        if rec and rec['status'] in ('queued','running','ready'):
+            reason='今日估榜名额已使用（每组每日限 1 次）'
+        elif not (active and active[0]):
+            reason='已暂停参赛，恢复参赛后可使用估榜'
+        elif current_id is None:
+            reason='请先提交一份通过验证的策略'
+        elif not (run_row and run_row['status']=='ready' and run_row['result'] and ts>=cutoff(today,8)):
+            reason='今日正式榜单尚未公布，08:00 公布后开放估榜'
+        elif ts>=cutoff(today,23)+ESTIMATE_CLOSE_OFFSET:
+            reason='今日估榜已于北京时间 23:30 截止，明日 08:00 后开放'
+        else:
+            manifest=json.loads(run_row['manifest'])
+            res_obj=json.loads(run_row['result'])
+            if len(manifest['players'])<2 or not res_obj.get('rows'):
+                reason='今日无成赛记录，无法估榜'
+            else:
+                roster_ids={int(p) for p in manifest['players']}|{team}
+                if len(roster_ids)<=ESTIMATE_EXACT_LIMIT:
+                    available,mode=True,'exact'
+                else:
+                    seeds=db.execute('SELECT result FROM seeds WHERE day=? ORDER BY idx',(today,)).fetchall()
+                    has_snaps=len(seeds)==len(manifest['seeds']) and all(
+                        s['result'] and 'round_snapshots' in json.loads(s['result']) for s in seeds
+                    )
+                    if has_snaps:
+                        available,mode=True,'mean_field'
+                    else:
+                        reason='今日场次未记录分轮快照，明日 08:00 后可用'
+        info=dict(day=today,available=available,reason=reason,mode=mode,window='08:00–23:30',record=record)
+        return info,current_id,mode
+    def request_estimate(self,team,at=None):
+        ts=now() if at is None else at
+        with self.tx(True) as db:
+            self.assert_live(db,team)
+            info,version_id,mode=self._estimate_state(db,team,ts)
+            if not info['available']:
+                raise EstimateConflict(info['reason'] or '当前暂不可使用估榜')
+            db.execute("""
+                INSERT INTO estimates(day,team,version,status,mode,created,finished,result,error)
+                VALUES(?,?,?,'queued',?,?,NULL,NULL,NULL)
+                ON CONFLICT(day,team) DO UPDATE SET
+                    version=excluded.version, status='queued', mode=excluded.mode,
+                    created=excluded.created, finished=NULL, result=NULL, error=NULL
+                WHERE status='failed'
+            """,(info['day'],team,version_id,mode,ts))
+            updated,_,_=self._estimate_state(db,team,ts)
+            return updated
     def console(self,team):
+        ts=now()
         with self.tx() as db:
             self.assert_live(db,team)
             name=db.execute('SELECT name FROM team_names WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
@@ -183,7 +259,8 @@ class Store:
                 ) WHERE code IS NOT NULL ORDER BY id DESC LIMIT 100
             """,(team,))]
             events=[dict(x) for x in db.execute('SELECT at,status FROM events WHERE team=? ORDER BY id DESC LIMIT 20',(team,))]
-            r=db.execute('SELECT manifest,result FROM runs WHERE day=?',(day_at(now()),)).fetchone()
+            today=day_at(ts)
+            r=db.execute('SELECT manifest,result FROM runs WHERE day=?',(today,)).fetchone()
             group=str(team)
             frozen=json.loads(r['manifest'])['players'].get(group) if r else None
             if frozen and 'version' in frozen:
@@ -191,11 +268,12 @@ class Store:
                 frozen=dict(frozen,seq=fseq)
             current_id=current[0] if current else None
             current_seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,current_id)).fetchone()[0] if current_id is not None else None
-            released=bool(r and r['result'] and frozen is not None and now()>=cutoff(day_at(now()),8))
+            released=bool(r and r['result'] and frozen is not None and ts>=cutoff(today,8))
             report=json.loads(r['result'])['errors'].get(group,{}) if released else None
+            estimate,_,_=self._estimate_state(db,team,ts)
             return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),
                         current=current_id,current_seq=current_seq,
-                        versions=versions,events=events,frozen=frozen,errors=report)
+                        versions=versions,events=events,frozen=frozen,errors=report,estimate=estimate)
     def freeze(self,day,config,revision,at=None):
         from .sandbox import EXAMPLES
         boundary=cutoff(day)
@@ -310,10 +388,12 @@ class Store:
                     r=db.execute('SELECT version FROM selected WHERE team=? AND at<? ORDER BY at DESC,seq DESC LIMIT 1',(team,cutoff(today))).fetchone()
                     if r:
                         keep.add(r[0])
-            for (manifest,) in db.execute("SELECT manifest FROM runs WHERE status NOT IN ('ready','empty','expired')"):
+            for (manifest,) in db.execute("SELECT manifest FROM runs WHERE status NOT IN ('ready','empty','expired') OR day=?",(today,)):
                 for v in json.loads(manifest)['players'].values():
                     if 'version' in v:
                         keep.add(v['version'])
+            for (vid,) in db.execute("SELECT version FROM estimates WHERE status IN ('queued','running')"):
+                keep.add(vid)
             for (team,) in db.execute('SELECT id FROM teams WHERE id NOT IN (SELECT team FROM retired)'):
                 r=db.execute('SELECT version FROM selected WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
                 if r:
@@ -322,5 +402,6 @@ class Store:
                 if vid not in keep:
                     db.execute('UPDATE versions SET code=NULL WHERE id=?',(vid,))
             db.execute('DELETE FROM events WHERE at<?',(seven,))
+            db.execute('DELETE FROM estimates WHERE day<?',(day_at(seven),))
             db.execute('UPDATE runs SET result=NULL WHERE day<? AND published=1',(day_at(seven),))
             db.execute('DELETE FROM seeds WHERE day IN (SELECT day FROM runs WHERE day<? AND published=1)',(day_at(seven),))

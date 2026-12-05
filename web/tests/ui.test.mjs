@@ -44,7 +44,11 @@ test('console keeps the token in memory and talks to relative API paths only', (
   a.doesNotMatch(js, /localStorage|sessionStorage|document\.cookie/);
   a.match(html, /id="tab-upload-paste"/);
   a.match(html, /id="code-paste-input"/);
+  a.match(html, /id="run-estimate-btn"/);
+  a.match(html, /id="estimate-result-grid"/);
   a.match(js, /clearPastedCode\(\)/);
+  a.match(js, /stopEstimatePolling\(\)/);
+  a.match(js, /api\('estimate'/);
 });
 
 test('beijingDayFraction tracks the Beijing calendar day', () => {
