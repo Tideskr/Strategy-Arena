@@ -8,7 +8,9 @@ import sys
 import time
 import uuid
 
-from .course_policy import VERSION
+from .course_policy import REFERENCE_ID, VERSION
+from .course_config import DEFAULT_DECISION_TIMEOUT_SECONDS
+from .course_validation import runtime_cases, test_arguments
 from .engine import PAYOUT
 from .task_guard import VERSION as TASK_GUARD_VERSION
 
@@ -19,7 +21,7 @@ HOST_PIDS_CAP=64
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = {p.stem:p.read_bytes() for p in (ROOT/'examples').glob('*.py')}
 MAX_SOURCE=32768
-TIMEOUT=.5
+TIMEOUT=DEFAULT_DECISION_TIMEOUT_SECONDS
 class SandboxUnavailable(RuntimeError):
     def __init__(self, message, *, phase='sandbox', guest_name=None):
         super().__init__(message)
@@ -58,18 +60,20 @@ def command(name, demo, scope=None):
             '--ulimit','nofile=64:64','--ipc=none',*clean_proxy,image]
 
 class Guest:
-    def __init__(self, src, demo=False, *, scope=None):
+    def __init__(self, src, demo=False, *, scope=None, course=False, random_states=None):
         self.src,self.demo,self.proc=src,demo,None
         self.name=None
         self._seen_history_ids=None
         self._cached_histories=None
         self._cached_tail=None
         self.scope=scope
+        self.course=course
+        self.random_states={} if random_states is None else dict(random_states)
         self.teardown_pending=False
         if not 0<len(src)<=MAX_SOURCE:
             raise Rejected('策略文件必须为 1–32768 字节')
         try:
-            self.code=src.decode('utf-8-sig')
+            self.code=src.decode('utf-8' if course else 'utf-8-sig')
         except UnicodeError:
             raise Rejected('策略文件必须使用 UTF-8') from None
         if demo and not self._demo_source_allowed(src):
@@ -114,11 +118,12 @@ class Guest:
             sel.unregister(p.stdin)
             sel.register(p.stdout,selectors.EVENT_READ)
             res=b''
-            while len(res)<64:
+            limit=8192 if self.random_states else 64
+            while len(res)<limit:
                 if not sel.select(max(0,deadline-time.monotonic())):
                     raise TimeoutError
                 try:
-                    chunk=os.read(p.stdout.fileno(),64)
+                    chunk=os.read(p.stdout.fileno(),min(4096,limit-len(res)))
                 except BlockingIOError:
                     continue
                 if not chunk:
@@ -142,7 +147,7 @@ class Guest:
         for f in [self.proc.stdin,self.proc.stdout]:
             os.set_blocking(f.fileno(),False)
         try:
-            result=self.exchange(self.code,12)
+            result=self.exchange({'source': self.code, 'random': self.random_states} if self.course else self.code,12)
         except TimeoutError:
             self.close()
             raise Rejected('策略加载超时') from None
@@ -155,7 +160,7 @@ class Guest:
                 raise SandboxUnavailable('production guest task guard could not be installed',
                                          phase='handshake',guest_name=self.name)
             if result==b'policy':
-                raise Rejected('策略语法或导入不符合当前课程试行规则')
+                raise Rejected('策略语法或导入不符合当前课程规则')
             if result==b'rejected':
                 raise Rejected('策略初始化失败或接口不符合规则')
             raise SandboxUnavailable('sandbox protocol mismatch: rebuild the pinned guest image',
@@ -176,6 +181,16 @@ class Guest:
         except (OSError,EOFError):
             self.close()
             return 'c','exception'
+        if self.random_states and res.startswith(b'['):
+            try:
+                result,state=json.loads(res)
+                if result not in ('c','b','exception','invalid') or len(state)!=3 or len(state[1])!=625:
+                    raise ValueError()
+                stream='reference' if REFERENCE_ID in (args[2],args[4]) else 'league'
+                self.random_states[stream]=state
+                res=result.encode()
+            except (ValueError,TypeError,IndexError):
+                res=b'invalid'
         if res in (b'c',b'b'):
             return res.decode(),None
         self.close()
@@ -264,12 +279,12 @@ def preflight(demo):
     finally:
         g.close()
 
-def validate(source,demo):
+def validate(source,demo,*,course=False):
     if not demo:
         verify_runtime()
     from .engine import DEFAULT, MASK, _visible
     sample_a,sample_b=_visible([(('c',)*25,('b',)*25), (('b',)*25,('c',)*25)],42,DEFAULT['mask'])
-    g=Guest(source,demo)
+    g=Guest(source,demo,course=course,random_states={'league':2024} if course else None)
     try:
         g.open()
         probes=[
@@ -278,6 +293,8 @@ def validate(source,demo):
             (0,24,1,('b',)*24,2,('b',)*24,PAYOUT,(MASK,)*20,(MASK,)*20),
             (1,2,1,('c','b'),2,('b','c'),PAYOUT,sample_a,sample_b),
         ]
+        if course:
+            probes = [test_arguments(*case) for case in runtime_cases()]
         for args in probes:
             if g.call(args,42)[1]:
                 raise Rejected('策略未通过基础决策测试')

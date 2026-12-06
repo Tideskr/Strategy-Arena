@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import random
 import socket
 from subprocess import CompletedProcess
 import tempfile
@@ -12,13 +13,13 @@ from unittest.mock import Mock, patch
 from uuid import UUID
 from arena.api import Server
 from arena.client import request
-from arena.engine import config_of
+from arena.engine import config_of, course_league, run
 from arena.sandbox import EXAMPLES, Guest, Rejected, SandboxUnavailable, command, preflight
 from arena.scheduler import evaluate,publish_payload,revision
 from arena.store import Store,cutoff,digest
 
 class Integration(unittest.TestCase):
-    def test_http_boundaries_and_bom_digest(self):
+    def test_http_boundaries_and_course_source_encoding(self):
         with urllib.request.urlopen(urllib.request.Request(self.origin+'/',method='HEAD'),timeout=3) as response:
             self.assertEqual(response.status,200)
             self.assertEqual(response.headers['Cache-Control'],'no-store')
@@ -32,8 +33,9 @@ class Integration(unittest.TestCase):
             self.api('delete',{'confirm':value},token,status=400)
         source=b'\xef\xbb\xbf'+EXAMPLES['allc']
         with patch.object(Guest,'_demo_source_allowed',return_value=True):
-            result=self.api('strategy',source,token,raw=True)
-        self.assertEqual(result['sha256'],digest(source))
+            self.api('strategy',source,token,status=422,raw=True)
+        result=self.api('strategy',EXAMPLES['allc'],token,raw=True)
+        self.assertEqual(result['sha256'],digest(EXAMPLES['allc']))
 
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -118,6 +120,65 @@ class Integration(unittest.TestCase):
         self.api('strategy/../secret',EXAMPLES['allc'],t,status=404,raw=True)
         self.api('membership',{'active':True,'team':1},t,status=400)
         self.api('source',token=t,status=404)
+
+    def test_course_freeze_accepts_current_single_file_versions(self):
+        with patch('arena.store.now',return_value=self.ts-1):
+            token=self.enroll(7)
+            old=self.db.submit(7,EXAMPLES['allc'])
+            self.enroll(9901)
+            self.db.submit(9901,EXAMPLES['allc'])
+            self.api('restore',{'version':old['id']},token)
+        frozen=self.db.freeze(self.d,course_league(self.cfg),revision(True),self.ts)
+        self.assertEqual(set(frozen['players']),{'7'})
+        self.assertEqual(frozen['players']['7']['version'],old['id'])
+
+    def test_review_uses_per_seed_errors_and_stays_private(self):
+        with patch('arena.store.now',return_value=self.ts-1):
+            tokens={group:self.enroll(group) for group in (1,2)}
+            for group,token in tokens.items():
+                self.api('strategy',EXAMPLES['allc'],token,raw=True)
+        config=course_league(config_of({'seed_count':3,'fixed_seeds':[3,7,9]}))
+        m=self.db.freeze(self.d,config,revision(True),self.ts)
+        seeds=[dict(scores={1:100,2:100},errors={1:{'timeout':3 if i==0 else 0},2:{'invalid':1}},
+                    calls=800,matches=8) for i in range(3)]
+        with patch('arena.scheduler.seed_job',side_effect=seeds):
+            result=evaluate(self.db,m,True,1)
+        self.assertEqual(result['needs_review'],{1:1})
+        with self.db.tx(True) as db:
+            db.execute('UPDATE runs SET published=1 WHERE day=?',(self.d,))
+            row=db.execute('SELECT * FROM runs WHERE day=?',(self.d,)).fetchone()
+        self.assertNotIn('needs_review',publish_payload(m,row,m['publish_at']))
+        with patch('arena.store.now',return_value=m['publish_at']):
+            self.assertEqual(self.api('me',token=tokens[1])['review_seeds'],1)
+            self.assertEqual(self.api('me',token=tokens[2])['review_seeds'],0)
+            self.assertEqual(self.db.admin_overview()['runs'][0]['review_teams'],[1])
+
+    def test_course_random_stream_resumes_at_a_complete_match(self):
+        seed=2024
+        config=course_league(config_of({'seed_count':1,'fixed_seeds':[seed]}))
+        with patch('arena.store.now',return_value=self.ts-1):
+            for group,name in ((1,'random'),(2,'allc'),(3,'alld')):
+                self.api('strategy',EXAMPLES[name],self.enroll(group),raw=True)
+        m=self.db.freeze(self.d,config,revision(True),self.ts)
+        original=Guest.call
+        def interrupted(guest,args,step_seed):
+            if args[0]==1 and args[1]==4:
+                raise SandboxUnavailable('synthetic evaluator interruption')
+            return original(guest,args,step_seed)
+        with patch.dict(os.environ,{'ARENA_MAX_LIVE_GUESTS':'2'}):
+            with patch.object(Guest,'call',interrupted):
+                with self.assertRaises(SandboxUnavailable):
+                    evaluate(self.db,m,True,1)
+            with self.db.tx() as db:
+                state=json.loads(db.execute('SELECT state FROM seeds').fetchone()[0])
+            self.assertEqual(state['next_round'],1)
+            self.assertIsInstance(state['strategy_random']['1']['league'],list)
+            result=evaluate(self.db,m,True,1)
+        rng=random.Random(seed*1000+1)
+        expected=run((1,2,3),lambda p,a,s:(rng.choice(('c','b')) if p==1 else {2:'c',3:'b'}[p],None),
+                     seed,config)
+        self.assertEqual({row['group']:row['score'] for row in result['rows']},expected['scores'])
+
     def test_upload_rejection_requires_confirmed_auto_removal(self):
         token=self.enroll(22)
         self.s.demo=False
@@ -127,7 +188,7 @@ class Integration(unittest.TestCase):
         check=['docker','ps','-aq','--filter',f'name=^/{name}$']
         conflict=f'Error response from daemon: removal of container {name} is already in progress\n'.encode()
 
-        for remaining,status,error in [(b'',422,'策略语法或导入不符合当前课程试行规则'),
+        for remaining,status,error in [(b'',422,'策略语法或导入不符合当前课程规则'),
                                        (b'abcdef123456\n',503,'隔离评测环境暂不可用')]:
             with self.subTest(status=status):
                 process=Mock()

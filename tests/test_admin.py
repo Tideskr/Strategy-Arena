@@ -104,7 +104,7 @@ class AdminTests(unittest.TestCase):
     def test_invite_requires_same_origin_and_audits_issue_and_reissue(self):
         url = '/admin/workspace/api/invite'
         access = {'Cf-Access-Jwt-Assertion': self.token()}
-        payload = {'group': 101, 'reissue': False}
+        payload = {'group': 91, 'reissue': False}
         self.assertEqual(self.request(url, payload, **access)[0], 403)
         status, body = self.request(url, payload, Origin=self.origin, **access)
         self.assertEqual(status, 201)
@@ -116,7 +116,7 @@ class AdminTests(unittest.TestCase):
         replacement = json.loads(body)['invite']
         with self.assertRaises(PermissionError):
             self.store.enroll(invite)
-        self.assertEqual(self.store.enroll(replacement)['group'], 101)
+        self.assertEqual(self.store.enroll(replacement)['group'], 91)
         with self.assertRaises(PermissionError):
             self.store.enroll(replacement)
         status, body = self.request('/admin/workspace/api/overview', **access)
@@ -142,7 +142,7 @@ class AdminTests(unittest.TestCase):
             view = self.store.admin_overview()
         self.assertEqual(view['next_day'], tomorrow)
         self.assertEqual(view['rules']['rounds'], 8)
-        self.assertEqual(view['next_rules']['rounds'], 4)
+        self.assertEqual(view['next_rules']['rounds'], 8)
         self.assertIs(view['next_rules']['fixed_seeds'], True)
         self.assertEqual(view['runs'][0]['finished'], 0)
         self.assertEqual(view['runs'][0]['seed_count'], 5)
@@ -151,23 +151,23 @@ class AdminTests(unittest.TestCase):
     def test_batch_new_invites_are_atomic_and_reserve_capacity(self):
         path = '/admin/workspace/api/invite-batch'
         headers = {'X-Arena-Admin-User': self.user, 'Origin': self.origin}
-        original = self.store.invite(102)
-        self.assertEqual(self.request(path, {'first': 101, 'count': 3})[0], 401)
-        self.assertEqual(self.request(path, {'first': 101, 'count': 3}, **headers)[0], 409)
-        self.assertEqual([row['team'] for row in self.store.admin_overview()['teams']], [102])
+        original = self.store.invite(92)
+        self.assertEqual(self.request(path, {'first': 91, 'count': 3})[0], 401)
+        self.assertEqual(self.request(path, {'first': 91, 'count': 3}, **headers)[0], 409)
+        self.assertEqual([row['team'] for row in self.store.admin_overview()['teams']], [92])
         self.assertEqual(self.store.admin_overview()['audit'], [])
-        self.assertEqual(self.request(path, {'first': 9999, 'count': 2}, **headers)[0], 400)
+        self.assertEqual(self.request(path, {'first': 99, 'count': 2}, **headers)[0], 400)
         status, body = self.request(path, {'first': 1, 'count': 46}, **headers)
         self.assertEqual(status, 201)
         invites = json.loads(body)['invites']
         self.assertEqual([item['group'] for item in invites], list(range(1, 47)))
         self.assertEqual(len({item['invite'] for item in invites}), 46)
         self.assertEqual(self.store.admin_overview()['remaining'], 0)
-        self.assertEqual(self.request(path, {'first': 101, 'count': 1}, **headers)[0], 409)
-        self.assertEqual(self.store.enroll(original)['group'], 102)
-        status, body = self.request('/admin/workspace/api/invite', {'group': 102, 'reissue': True}, **headers)
+        self.assertEqual(self.request(path, {'first': 91, 'count': 1}, **headers)[0], 409)
+        self.assertEqual(self.store.enroll(original)['group'], 92)
+        status, body = self.request('/admin/workspace/api/invite', {'group': 92, 'reissue': True}, **headers)
         self.assertEqual(status, 201)
-        self.assertEqual(json.loads(body)['group'], 102)
+        self.assertEqual(json.loads(body)['group'], 92)
         with self.store.tx() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM admin_invites WHERE action='issue'").fetchone()[0], 46)
 

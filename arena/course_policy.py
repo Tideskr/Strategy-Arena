@@ -10,7 +10,11 @@ import importlib
 import random
 from types import ModuleType
 
-VERSION = 'arena-python-3'
+from . import course_config
+from .course_validation import ALLOWED_IMPORT_ROOTS, static_check
+
+VERSION = 'arena-python-4'
+REFERENCE_ID = 20000
 MODULES = frozenset({
     '__future__', 'bisect', 'collections', 'dataclasses', 'decimal', 'fractions',
     'functools', 'heapq', 'itertools', 'math', 'operator', 'random', 're',
@@ -39,9 +43,14 @@ def contains_mutable_literal(node):
     return isinstance(node, ast.Tuple) and any(contains_mutable_literal(e) for e in node.elts)
 
 
-def load(source):
+def load(source, *, course=False):
     """Compile ordinary Python after conservative, intentional course checks."""
     tree = ast.parse(source, 'strategy.py', mode='exec')
+    if course:
+        errors, _ = static_check(tree)
+        if errors:
+            raise PolicyError(errors[0])
+        return compile(tree, 'strategy.py', 'exec', dont_inherit=True)
     # Module-level tables are recreated with the whole namespace for each
     # call. A dict/list literal here is not retained cross-call state.
     for node in ast.walk(tree):
@@ -60,32 +69,40 @@ def load(source):
     return compile(tree, 'strategy.py', 'exec', dont_inherit=True)
 
 
-def random_module(seed):
-    allocator = random.Random(seed ^ 0x9E3779B97F4A7C15)
-    class Random(random.Random):
-        def seed(self, a=None, version=2):
-            super().seed(allocator.getrandbits(128) if a is None else a, version)
-    instance = Random(seed)
+def random_module(seed, course_rng=None):
     facade = ModuleType('random')
-    facade.Random = Random
-    for name in RANDOM_METHODS:
+    if course_rng is None:
+        allocator = random.Random(seed ^ 0x9E3779B97F4A7C15)
+        class Random(random.Random):
+            def seed(self, a=None, version=2):
+                super().seed(allocator.getrandbits(128) if a is None else a, version)
+        instance = Random(seed)
+        facade.Random = Random
+        methods = RANDOM_METHODS
+    else:
+        instance = course_rng
+        facade.Random = random.Random
+        facade.SystemRandom = random.SystemRandom
+        methods = RANDOM_METHODS - {'seed', 'setstate'}
+    for name in methods:
         if hasattr(instance,name):
             setattr(facade,name,getattr(instance,name))
     facade.__all__ = sorted(k for k in vars(facade) if not k.startswith('_'))
     return facade
 
 
-def importer(seed):
+def importer(seed, *, course=False, course_random=None):
     """Give normal import/from-import behavior for allowed modules per decision."""
     seen = {}
+    modules = ALLOWED_IMPORT_ROOTS if course else MODULES
     def use(name, globals=None, locals=None, fromlist=(), level=0):
-        if level or name not in MODULES:
+        if level or name not in modules:
             raise ImportError('module not in course allowlist')
         if name not in seen:
             if name == 'random':
-                seen[name] = random_module(seed)
+                seen[name] = random_module(seed, course_random() if course_random else None)
             else:
-                real = importlib.import_module(name)
+                real = course_config if name == 'config' else importlib.import_module(name)
                 facade = ModuleType(name, real.__doc__)
                 public = getattr(real,'__all__',None)
                 if public is None:

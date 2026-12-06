@@ -82,7 +82,9 @@ def build_publication(publication, manifest):
         if name is not None:
             row['name']=name
     payload['protocol']=PROTOCOL
-    rules_version='arena-rules-3' if ref else rev.get('rules_version','arena-rules-1')
+    rules_version=rev.get('rules_version','arena-rules-1')
+    if ref and rules_version in ('arena-rules-1','arena-rules-2'):
+        rules_version='arena-rules-3'
     payload['manifest']={
         'rules_version': rules_version,
         'evaluator_sha256':rev['code'],

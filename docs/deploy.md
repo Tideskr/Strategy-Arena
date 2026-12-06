@@ -86,6 +86,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
    - 控制台使用 `ARENA_WORKER_ORIGIN` 链接到公开总榜与参赛指南。管理后台和提交控制台分属不同域名时，为 API 设置 `ARENA_CONSOLE_URL`，值为托管方用来分发邀请的完整控制台 URL。参赛者通过独立渠道核对该地址。
 3. **日常运维与检查点恢复**：
    - 发放邀请：`python -m arena.scheduler invite <group>`；查询进度：`python -m arena.scheduler status`；配置未来联赛参数：`python -m arena.scheduler configure deploy/league.example.json`。
+   - 升级到 2026 课程规则时，先部署支持 `arena-rules-4` 的公开 Worker，再切换私有服务及其固定摘要沙箱镜像。切换前完成仍在评测的旧规则场次，并用新版沙箱校验在赛组的当前版本。通过校验的现有策略可继续参赛。
    - [管理员后台](https://arena.skr.moe/admin/) 可签发和重新签发邀请、查看小组与评测进度，以及对照今日与下次冻结的赛制。批量签发使用起始组号和数量，一次为连续的新组号签发。待激活邀请码和已激活的小组访问令牌各为对应小组保留一个名额。邀请码只在签发结果中显示，签发记录保存时间、操作者和组号。
    - 若访问令牌泄露，补发时勾选「同时立即吊销旧令牌」。该操作会保留小组的参赛开关和留存版本。常规补发在新邀请码激活时替换令牌。
    - 默认检查点间隔 `ARENA_CHECKPOINT_MATCHES=16`（可调 `1–128`）；强杀恢复最多重放 15 场已完成对局加 1 场进行中对局，不重打已记账种子。

@@ -13,7 +13,7 @@ import json
 
 from arena.api import Server
 from arena.client import request
-from arena.engine import config_of
+from arena.engine import config_of, course_league
 from arena.sandbox import EXAMPLES
 from arena.scheduler import evaluate,revision,sync,tick
 from arena.signing import public_bytes, public_document, sign, verify
@@ -83,7 +83,7 @@ def main():
             day=(today-timedelta(days=4)).isoformat()
             next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
             before=cutoff(day)-1
-            cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[71]})
+            cfg=course_league(config_of({'seed_count':1,'fixed_seeds':[71]}))
             from unittest.mock import patch
             with patch('arena.store.now',return_value=before):
                 ta,tb=[own('enroll',{'invite':store.invite(n)})['token'] for n in [1,2]]
@@ -102,7 +102,7 @@ def main():
             sync(store,day,cutoff(day,8),address,token)
             st,body=public('/api/league?day='+day)
             result=json.loads(body)
-            assert st==200 and [x['score'] for x in result['rows']]==[120,-170] and result['seeds']==[71],result
+            assert st==200 and [x['score'] for x in result['rows']]==[960,-1360] and result['seeds']==[71],result
             names={row['group']:row.get('name') for row in result['rows']}
             assert names=={1:'晨星',2:None},names
             assert 'sha256' not in result and 'errors' not in result
@@ -112,8 +112,8 @@ def main():
             assert result['verification']=='signed' and result['proof']==proof
             final=verify(proof,public_key,day)
             assert {row['group']:row.get('name') for row in final['rows']}==names
-            assert final['manifest']['games_per_group']==1
-            assert final['manifest']['rules_version']=='arena-rules-2'
+            assert final['manifest']['games_per_group']==8
+            assert final['manifest']['rules_version']=='arena-rules-4'
             assert 'players' not in final['manifest'] and 'sha256' not in final['manifest']
             assert public('/api/import',proof,token)[0]==200
             unsigned={k:final[k] for k in ('day','status','groups','rounds','seed_count','aggregation','rows','seeds')}
@@ -127,7 +127,7 @@ def main():
             sync(store,next_day,cutoff(next_day,8),address,token)
             st,body=public('/api/league?day='+next_day)
             result=json.loads(body)
-            assert st==200 and [(x['score'],x['rank']) for x in result['rows']]==[(-45,1),(-45,1)],result
+            assert st==200 and [(x['score'],x['rank']) for x in result['rows']]==[(-360,1),(-360,1)],result
             assert {row['group']:row.get('name') for row in result['rows']}=={1:'新晨星',2:None}
             assert json.loads(public('/api/proof?day='+day)[1])==proof
 

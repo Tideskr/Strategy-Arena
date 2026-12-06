@@ -3,10 +3,12 @@ import hashlib
 import random
 import re
 from collections import deque
-from itertools import combinations
+from itertools import combinations, islice
 
-PAYOUT = ((4, -6, 2, -1),)*10 + ((5, -7, 3, -2),)*10 + ((6, -8, 4, -3),)*5
-MASK = ('m',)*25
+from .course_config import DEFAULT_CONFIG as COURSE_GAME, build_payoff_table
+
+PAYOUT = build_payoff_table()
+MASK = (COURSE_GAME.missing,) * COURSE_GAME.turns_per_match
 
 def derive(*parts):
     return int.from_bytes(hashlib.sha256(repr(parts).encode()).digest()[:8], 'big')
@@ -45,13 +47,52 @@ def _visible(rows, key, prob):
                            tuple('m' if f else x for f,x in zip(flags,b))))
     return tuple(zip(*hidden))
 
+
+def _course_mask(rng):
+    size = COURSE_GAME.history_length
+    center = (size - 1) / 2
+    denominator = max(1.0, size * 0.4)
+    # The course engine draws for every row, including rows padded with 'm'.
+    return tuple((index, tuple(rng.randrange(2) == 0 for _ in MASK))
+                 for index in range(size)
+                 if rng.randrange(100) / 10.0 < abs(index - center) / denominator)
+
+
+def _course_visible(rows, mask):
+    padded = [(MASK, MASK)] * (COURSE_GAME.history_length - len(rows)) + list(rows)
+    for index, flags in mask:
+        left, right = padded[index]
+        if left is not MASK:
+            padded[index] = tuple(tuple('m' if hidden else move for hidden, move in zip(flags, row))
+                                  for row in (left, right))
+    return tuple(zip(*padded))
+
+
+def _rounds(roster, seed, config):
+    pairs = list(combinations(roster, 2))
+    course_rng = random.Random(seed) if config.get('course') else None
+    for rnd in range(config['rounds']):
+        order = pairs.copy()
+        if course_rng is not None:
+            course_rng.shuffle(order)
+            # Shuffle and both histories use one stream in the supplied engine.
+            # Mask draws depend on position only, so resume can replay this plan
+            # without making discarded decisions again.
+            masks = {pair: (_course_mask(course_rng), _course_mask(course_rng)) for pair in order}
+        else:
+            if config['schedule'] == 'shuffle':
+                random.Random(derive(seed, 'schedule', rnd)).shuffle(order)
+            masks = None
+        yield rnd, order, masks
+
+
 def _reference_order(students, seed, rnd, schedule):
     order = list(students)
     if schedule == 'shuffle':
         random.Random(derive(seed, 'ref_schedule', rnd)).shuffle(order)
     return order
 
-def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_matches=16, *, ref_id=None, record_snapshots=False):
+def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_matches=16, *, ref_id=None, record_snapshots=False, on_match=None):
     """One seed. A checkpoint always describes a boundary between complete matches.
 
     V1 snapshots with only next_round are still readable by this engine.
@@ -134,12 +175,11 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                 frame['ref_snapshots'] = ref_snapshots
         checkpoint(frame)
     def visible(rows, key):
+        if config.get('course'):
+            return _course_visible(rows, _course_mask(random.Random(key)))
         return _visible(rows, key, prob)
     weights={i:w for i,w in enumerate((config['baselines'][n] for n in sorted(config['baselines'])),10000)}
-    for rnd in range(first_round, config['rounds']):
-        pairs = list(combinations(roster, 2))
-        if config['schedule']=='shuffle':
-            random.Random(derive(seed,'schedule',rnd)).shuffle(pairs)
+    for rnd, pairs, course_masks in islice(_rounds(roster, seed, config), first_round, None):
         offset = first_match if rnd == first_round else 0
         resuming_reference = rnd == first_round and first_ref_match is not None
         if record_snapshots and offset == 0 and not resuming_reference:
@@ -162,7 +202,10 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             score_a, score_b, match_calls = 0, 0, 0
             views = {}
             try:
-                if mode=='match':
+                if course_masks is not None:
+                    mask_a, mask_b = course_masks[a, b]
+                    views = {a: _course_visible(frozen[b], mask_b), b: _course_visible(frozen[a], mask_a)}
+                elif mode=='match':
                     for p,q in [(a,b),(b,a)]:
                         views[p] = visible(frozen[q], derive(seed,'mask',rnd,p,q))
                 for step,(t,s,r,pun) in enumerate(PAYOUT):
@@ -203,6 +246,8 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                 hist_opps[a].append(b)
                 hist_opps[b].append(a)
             count += 1
+            if on_match is not None:
+                on_match(a,b)
             completed = idx + 1
             if checkpoint and completed < matches_per_round and completed-committed >= checkpoint_matches:
                 save(rnd, completed, frozen_compact)
@@ -268,6 +313,8 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                     record_errors(rnd, p, ref_id, ref_errors, match_errors)
                 ref_errors.update(match_errors)
                 ref_hist.append((moves[ref_id], moves[p]))
+                if on_match is not None:
+                    on_match(p,ref_id)
                 completed = idx + 1
                 if checkpoint and completed < len(ref_order) and completed-ref_committed >= checkpoint_matches:
                     save(rnd, matches_per_round, ref_match=completed, ref_round_history=ref_round_history)
@@ -315,10 +362,7 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
     ref_target_errors = {} if ref_id is not None else None
     ref_self_errors = {} if ref_id is not None else None
 
-    for rnd in range(config['rounds']):
-        pairs = list(combinations(roster, 2))
-        if config['schedule'] == 'shuffle':
-            random.Random(derive(seed, 'schedule', rnd)).shuffle(pairs)
+    for rnd, pairs, course_masks in _rounds(roster, seed, config):
         snap = round_snapshots.get(str(rnd), {}) if round_snapshots else {}
         frozen_target_hist = tuple(target_hist) if timing == 'round' else target_hist
 
@@ -355,7 +399,12 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
             match_errors = {target: dict(target_errors), opp: dict(opp_errors[opp])}
             score_target = 0
             views = {}
-            if mode == 'match':
+            if course_masks is not None:
+                mask_a, mask_b = course_masks[a, b]
+                opp_mask, target_mask = (mask_b, mask_a) if a == target else (mask_a, mask_b)
+                views[target] = _course_visible(opp_view, opp_mask)
+                views[opp] = _course_visible(frozen_target_hist, target_mask)
+            elif mode == 'match':
                 views[target] = _visible(opp_view, derive(seed, 'mask', rnd, target, opp), prob)
                 views[opp] = _visible(frozen_target_hist, derive(seed, 'mask', rnd, opp, target), prob)
             for step, (t, s, r, pun) in enumerate(PAYOUT):
@@ -402,7 +451,10 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
             match_errors = {target: dict(ref_target_errors), ref_id: dict(ref_self_errors)}
             score_p = score_ref = 0
             views = {}
-            if mode == 'match':
+            if course_masks is not None:
+                views[target] = _course_visible(ref_view_hist, _course_mask(random.Random(derive(seed, 'ref_mask', rnd, target, ref_id))))
+                views[ref_id] = _course_visible(target_hist, _course_mask(random.Random(derive(seed, 'ref_mask', rnd, ref_id, target))))
+            elif mode == 'match':
                 views[target] = _visible(ref_view_hist, derive(seed, 'ref_mask', rnd, target, ref_id), prob)
                 views[ref_id] = _visible(target_hist, derive(seed, 'ref_mask', rnd, ref_id, target), prob)
             for step, (t, s, r, pun) in enumerate(PAYOUT):
@@ -441,6 +493,13 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
 
 DEFAULT = dict(rounds=8, mask=.2, sampling='match', history='immediate', schedule='shuffle', seed_count=5,
                fixed_seeds=None, aggregation='sum', baselines={}, reference=None)
+
+COURSE_RULES_VERSION = 'arena-rules-4'
+
+
+def course_league(settings):
+    configurable = {key: settings[key] for key in ('seed_count', 'fixed_seeds', 'aggregation', 'reference')}
+    return DEFAULT | configurable | {'course': True, 'rounds': COURSE_GAME.rounds, 'mask': 0.0335}
 
 BASELINE_POLICIES = frozenset({'allc', 'alld', 'tft', 'grim', 'random', 'bayes_lite'})
 REF_NAME_RE = re.compile(r'^[a-z0-9_-]{1,32}$')

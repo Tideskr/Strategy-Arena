@@ -12,7 +12,9 @@ import sys
 import urllib.request
 from urllib.parse import urlsplit
 
-from .engine import DEFAULT, config_of, estimate_seed, rank, run
+from .course_policy import REFERENCE_ID as REF_ID
+from .course_validation import MAX_COURSE_GROUP
+from .engine import COURSE_RULES_VERSION, DEFAULT, config_of, course_league, derive, estimate_seed, rank, run
 from .pool import GuestPool
 from .sandbox import EXAMPLES, Guest, SandboxUnavailable, preflight, verify_evaluator_clear
 from .store import ESTIMATE_EXACT_LIMIT, Store, cutoff, day_at, digest, dump, has_estimate_snapshots, now
@@ -29,8 +31,14 @@ def _int_setting(name, default, low, high):
 def eval_scope(path):
     return digest(os.fsencode(Path(path).resolve()))[:24]
 
-REF_ID = 20000
 _seed_stop = None
+
+
+def _strategy_streams(seed, group, reference):
+    states={'league':seed*1000+group}
+    if reference:
+        states['reference']=derive(seed,'reference_rng',group)
+    return states
 
 def _reference_source(db, ref):
     if 'example' in ref:
@@ -58,6 +66,8 @@ def seed_job(path, m, idx, demo, deadline):
     _check_seed_lease(deadline)
     store=Store(path)
     ref=m.get('reference')
+    course=m['config'].get('course',False)
+    seed=m['seeds'][idx]
     with store.tx() as db:
         row=db.execute('SELECT state,result FROM seeds WHERE day=? AND idx=?',(m['day'],idx)).fetchone()
         if row['result']:
@@ -72,16 +82,28 @@ def seed_job(path, m, idx, demo, deadline):
                 src=row[0] if row else None
             if src is None or digest(src)!=meta['sha256']:
                 raise RuntimeError('frozen source integrity failure')
-            guests[int(p)] = Guest(src,demo,scope=None if demo else eval_scope(path))
+            group=int(p)
+            guests[group] = Guest(src,demo,scope=None if demo else eval_scope(path),course=course,
+                                  random_states=_strategy_streams(seed,group,ref) if course else None)
         if ref:
             ref_src=_reference_source(db,ref)
-            guests[REF_ID] = Guest(ref_src,demo,scope=None if demo else eval_scope(path))
+            guests[REF_ID] = Guest(ref_src,demo,scope=None if demo else eval_scope(path),course=course,
+                                   random_states=_strategy_streams(seed,REF_ID,ref) if course else None)
+    if course and state:
+        for group,streams in state['strategy_random'].items():
+            guests[int(group)].random_states.update(streams)
+    committed_random={group:guest.random_states.copy() for group,guest in guests.items()} if course else None
+    def commit_random(a,b):
+        for group in (a,b):
+            committed_random[group]=guests[group].random_states.copy()
     live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,64)
     batch=_int_setting('ARENA_CHECKPOINT_MATCHES',16,1,128)
     pool=GuestPool(guests,live)
     def snapshot(column, value):
         # Only this evaluator writes checkpoints. The control loop may
         # independently expire old days while a worker is unwinding.
+        if course and column=='state':
+            value['strategy_random']=committed_random
         with store.tx(True) as db:
             field='state=?' if column=='state' else 'state=NULL,result=?'
             cur=db.execute(f"""UPDATE seeds SET {field} WHERE day=? AND idx=?
@@ -93,9 +115,9 @@ def seed_job(path, m, idx, demo, deadline):
         _check_seed_lease(deadline)
         return pool.call(i,a,seed)
     try:
-        result=run(guests,call,m['seeds'][idx],m['config'],state,
+        result=run(guests,call,seed,m['config'],state,
                    lambda value: snapshot('state', value),batch,
-                   ref_id=REF_ID if ref else None,record_snapshots=True)
+                   ref_id=REF_ID if ref else None,record_snapshots=True,on_match=commit_random if course else None)
     finally:
         pool.close()
     snapshot('result', result)
@@ -173,6 +195,10 @@ def evaluate(store,m,demo,parallel,deadline=None):
             print(f'warning: strong reference errors on {day}: {ref_errors_agg[REF_ID]}',file=sys.stderr,flush=True)
     result=dict(rows=rows,errors=errors,calls=sum(r['calls'] for r in results),
                 matches=sum(r['matches'] for r in results))
+    if m['config'].get('course'):
+        review={i:sum(sum(r['errors'].get(str(i),r['errors'].get(i,{})).values())>=m['error_limit']
+                      for r in results) for i in students}
+        result['needs_review']={i:count for i,count in review.items() if count}
     if ref_errors_agg is not None:
         result['ref_errors']=ref_errors_agg
     with store.tx(True) as db:
@@ -255,10 +281,13 @@ def run_estimate(store, day, team, demo, deadline=None):
             return pool.call(i,a,seed)
         seed_scores, seed_errors, seed_ref, seed_ref_opp = [], [], [], []
         exact_scores = []
+        course=manifest['config'].get('course',False)
         for idx,seed in enumerate(manifest['seeds']):
             if deadline is not None and now()>=deadline:
                 raise TimeoutError('estimate lease ended')
-            guests={pid: Guest(src,demo,scope=scope) for pid,src in sources.items()}
+            guests={pid: Guest(src,demo,scope=scope,course=course,
+                               random_states=_strategy_streams(seed,pid,ref) if course else None)
+                    for pid,src in sources.items()}
             with GuestPool(guests,live) as pool:
                 if mode=='exact':
                     res=run(guests,call,seed,manifest['config'],ref_id=REF_ID if ref else None)
@@ -397,7 +426,7 @@ def revision(demo):
     code=digest(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py'))))
     return dict(code=code, release=r or 'demo', mode='demo' if demo else 'runsc',
                 host_python=platform.python_version(),sandbox_image=image or None,
-                rules_version='arena-rules-2')
+                rules_version=COURSE_RULES_VERSION)
 
 def compatible_revision(frozen, current):
     """Compare evaluation-critical revision fields; allow host Python patch bumps."""
@@ -412,7 +441,7 @@ def tick(store,demo,at=None):
     ts=now() if at is None else at
     day=day_at(ts)
     try:
-        store.freeze(day,DEFAULT,revision(demo),ts)
+        store.freeze(day,course_league(DEFAULT),revision(demo),ts)
     except (OSError,ValueError,RuntimeError) as exc:
         # A failure freezing today must not block a previously ready release.
         print(f'daily freeze failed ({type(exc).__name__}); will retry',file=sys.stderr)
@@ -552,6 +581,8 @@ def main():
     os.umask(0o007 if os.environ.get('ARENA_DB_GROUP') else 0o077)
     store=Store(opt.db)
     if opt.cmd=='invite':
+        if not 1<=opt.group<=MAX_COURSE_GROUP:
+            p.error('课程组号须在 01–99 之间')
         print(store.invite(opt.group))
     elif opt.cmd=='status':
         with store.tx() as db:
@@ -559,7 +590,10 @@ def main():
                 print(dump(dict(r)))
     elif opt.cmd=='configure':
         with open(opt.json_file,encoding='utf-8') as f:
-            store.set_config(config_of(json.load(f)))
+            settings=json.load(f)
+        if not isinstance(settings,dict) or set(settings)-{'seed_count','fixed_seeds','aggregation','reference'}:
+            p.error('只能配置种子数量、固定种子、汇总方式和不计分强基准')
+        store.set_config(config_of(settings))
     else:
         _run_locked(store,opt.cmd,os.environ.get('ARENA_DEMO')=='1')
 if __name__=='__main__':

@@ -13,6 +13,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from .course_validation import MAX_COURSE_GROUP
 from .sandbox import MAX_SOURCE, Rejected, SandboxUnavailable, preflight, validate
 from .store import EstimateConflict, InviteConflict, Store, dump
 
@@ -139,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path.endswith('/invite-batch'):
                     if set(body)!={'first','count'} or type(body['first']) is not int or type(body['count']) is not int:
                         raise ValueError('请填写有效的起始组号和数量')
+                    if not 1<=body['first']<=body['first']+body['count']-1<=MAX_COURSE_GROUP:
+                        raise ValueError('课程组号须在 01–99 之间')
                     invites=self.server.store.invite_batch(body['first'],body['count'],actor=actor)
                     return self.response(201,{'invites':invites})
                 revoke=body.get('revoke',False)
@@ -146,6 +149,8 @@ class Handler(BaseHTTPRequestHandler):
                         or type(body['reissue']) is not bool or type(revoke) is not bool or (revoke and not body['reissue'])):
                     raise ValueError('请填写有效的组号')
                 group=body['group']
+                if not body['reissue'] and not 1<=group<=MAX_COURSE_GROUP:
+                    raise ValueError('课程组号须在 01–99 之间')
                 invite=self.server.store.invite(group,actor=actor,reissue=body['reissue'],revoke=revoke)
             except InviteConflict as error:
                 raise HTTPError(409,str(error)) from None
@@ -227,6 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             except EstimateConflict as e:
                 raise HTTPError(409,str(e)) from None
         if post and path=='/api/strategy':
+            if not 1<=team<=MAX_COURSE_GROUP:
+                raise HTTPError(422,'课程组号须在 01–99 之间')
             code=self.body(MAX_SOURCE,'application/octet-stream')
             if not code:
                 raise HTTPError(422,'策略文件必须为 1–32768 字节')
@@ -235,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if not self.server.limiter.allow(('upload',team),4):
                     raise HTTPError(429,'本组提交过于频繁')
-                validate(code,self.server.demo)
+                validate(code,self.server.demo,course=True)
             except Rejected as e:
                 db.reject(team,token=token)
                 raise HTTPError(422,str(e)) from None

@@ -101,13 +101,16 @@ function parseManifest(value:unknown,s:Snapshot):Manifest|null {
   if(Object.keys(value).length!==(hasRef?14:13)) return null;
   const {rules_version,evaluator_sha256,sandbox_sha256,execution_mode,baselines,games_per_group,total_matches,
     schedule,history,sampling,mask_probability,timeout_ms,error_limit,reference}=value;
-  if((rules_version!=='arena-rules-3'&&rules_version!=='arena-rules-2'&&rules_version!=='arena-rules-1')||!sha(evaluator_sha256)||(sandbox_sha256!==null&&!sha(sandbox_sha256))||
+  if((rules_version!=='arena-rules-4'&&rules_version!=='arena-rules-3'&&rules_version!=='arena-rules-2'&&rules_version!=='arena-rules-1')||!sha(evaluator_sha256)||(sandbox_sha256!==null&&!sha(sandbox_sha256))||
     (execution_mode!=='demo'&&execution_mode!=='runsc')||(execution_mode==='runsc'&&sandbox_sha256===null)||
     !record(baselines)||Object.keys(baselines).length>policyNames.size||
     (schedule!=='sorted'&&schedule!=='shuffle')||(history!=='round'&&history!=='immediate')||
     (sampling!=='match'&&sampling!=='call')||typeof mask_probability!=='string'||
     !/^-?\d(?:\.\d+)?(?:e-\d{1,3})?$/.test(mask_probability)||Number(mask_probability)<0||Number(mask_probability)>1||
     timeout_ms!==500||error_limit!==3) return null;
+  if(rules_version==='arena-rules-4'&&(s.rounds!==8||schedule!=='shuffle'||history!=='immediate'||
+    sampling!=='match'||mask_probability!=='0.0335'||Object.keys(baselines).length!==0||
+    s.rows?.some(row=>row.group>99))) return null;
   const baselineConfig:Record<string,number>={};
   for(const [name, weight] of Object.entries(baselines)){
     if(!policyNames.has(name)||!int(weight,1,100)) return null;

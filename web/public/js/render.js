@@ -304,7 +304,8 @@ export function renderManifest(snapshot, onCopy) {
       ['全联赛对局', `${zh(m.total_matches)} 场`],
       ['赛程配对', m.schedule === 'shuffle' ? '每轮独立洗牌' : '固定顺序'],
       ['历史更新', m.history === 'immediate' ? '对局结束即写入' : '冻结至轮首'],
-      ['历史遮蔽', `${(Number(m.mask_probability) * 100).toFixed(1).replace(/\.0$/, '')}% · ${m.sampling === 'match' ? '场内固定' : '逐次重采'}`],
+      ['历史遮蔽', m.rules_version === 'arena-rules-4' ? '课程规则 · 场内固定'
+        : `${(Number(m.mask_probability) * 100).toFixed(1).replace(/\.0$/, '')}% · ${m.sampling === 'match' ? '场内固定' : '逐次重采'}`],
       ['超时与容错', `单步 ${m.timeout_ms} ms · ${m.error_limit} 次后默认合作`],
       ['基准策略', baselines.length ? baselines.join('、') : '无'],
       ...(m.reference ? [['强基准（不计分）', `${m.reference.name} · ${zh(m.reference.games_per_group)} 场表演赛`]] : []),

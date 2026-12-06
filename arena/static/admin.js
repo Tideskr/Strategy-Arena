@@ -39,7 +39,7 @@ const RULE_FIELDS = [
   ['计分汇总', (r) => (r.aggregation === 'sum' ? '种子总分相加' : '取最高种子')],
   ['对局顺序', (r) => (r.schedule === 'shuffle' ? '每轮随机' : '按组号')],
   ['历史更新', (r) => (r.history === 'immediate' ? '每场结束后' : '每轮结束后')],
-  ['历史遮蔽', (r) => `${percent.format(r.mask)} · ${r.sampling === 'match' ? '按场固定' : '按调用重采'}`],
+  ['历史遮蔽', (r) => r.course ? '课程规则 · 按场固定' : `${percent.format(r.mask)} · ${r.sampling === 'match' ? '按场固定' : '按调用重采'}`],
   ['基准策略', (r) => Object.entries(r.baselines || {}).map(([k, w]) => `${BASELINE[k] || k}×${w}`).join('、') || '无'],
   ['强基准（不计分）', (r) => r.reference || '无'],
 ];
@@ -192,7 +192,8 @@ function matchesFilter(t, filter) {
 function runPublication(run) {
   if (run.status === 'expired') return run.published ? '已同步超期状态' : '待同步超期状态';
   if (run.status === 'empty') return run.published ? '已同步未成赛状态' : '待同步未成赛状态';
-  if (run.published) return '榜单已发布';
+  if (run.published) return run.review_teams?.length
+    ? `榜单已发布 · 需人工复核的组号 ${run.review_teams.join('、')}` : '榜单已发布';
   return beijingHour() >= 8 ? '公布延迟' : '等待 08:00 公布';
 }
 
@@ -554,8 +555,8 @@ function updateBatchPreview() {
   }
   const last = first + count - 1;
   const taken = [...o.teams.map((t) => t.team), ...o.retired].filter((n) => n >= first && n <= last);
-  if (count < 1 || count > max || first < 1 || last > 9999) {
-    preview.textContent = `组号须在 1–9999 之间，本批最多 ${max} 组。`;
+  if (count < 1 || count > max || first < 1 || last > 99) {
+    preview.textContent = `组号须在 1–99 之间，本批最多 ${max} 组。`;
     preview.className = 'invite-preview tone-neg';
   } else if (taken.length) {
     preview.textContent = `组号 ${taken.slice(0, 5).join('、')}${taken.length > 5 ? ' 等' : ''} 已被使用，请调整起始组号。`;
@@ -574,8 +575,8 @@ function openInviteDialog() {
   $('invite-capacity').textContent = `当前剩余 ${o.remaining} 个正式名额。待激活的邀请码同样占用名额。`;
   const groups = o.teams.map((t) => t.team);
   const used = new Set([...groups, ...o.retired]);
-  let nextFree = Math.max(0, ...groups) % 9999 + 1;
-  for (let i = 0; i < used.size && used.has(nextFree); i += 1) nextFree = nextFree % 9999 + 1;
+  let nextFree = Math.max(0, ...groups) % 99 + 1;
+  for (let i = 0; i < used.size && used.has(nextFree); i += 1) nextFree = nextFree % 99 + 1;
   $('issue-group').value = $('batch-first').value = used.has(nextFree) ? '' : String(nextFree);
   $('invite-dialog').showModal();
   setInviteMode(state.inviteMode);
@@ -593,7 +594,7 @@ async function submitInvite() {
   let payload;
   if (single) {
     const group = $('issue-group').valueAsNumber;
-    if (!Number.isInteger(group) || group < 1 || group > 9999) return inviteError('请填写 1–9999 之间的组号。');
+    if (!Number.isInteger(group) || group < 1 || group > 99) return inviteError('请填写 1–99 之间的组号。');
     if (state.overview.teams.some((t) => t.team === group)) return inviteError(`第 ${group} 组已存在，请在小组列表中使用「补发」。`);
     if (state.overview.retired.includes(group)) return inviteError(`第 ${group} 组已退役，请使用其他组号。`);
     payload = { group, reissue: false };

@@ -556,6 +556,7 @@ function renderPipeline(profile) {
   } else {
     const parts = [`超时 ${errs.timeout || 0}`, `异常 ${errs.exception || 0}`, `非法返回 ${errs.invalid || 0}`];
     for (const [k, v] of Object.entries(errs)) if (!known.includes(k)) parts.push(`${k} ${v}`);
+    if (profile.review_seeds) parts.push('需人工复核（' + profile.review_seeds + ' 个种子）');
     $('kpi-errors-detail').textContent = parts.join(' · ');
   }
 }

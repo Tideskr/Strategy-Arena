@@ -91,6 +91,11 @@ test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifes
   a.equal(await verifySigned(seal({...v3,rows:payload.rows}),release,pin),null);
   a.equal(await verifySigned(seal({...v3,manifest:{...v3.manifest,reference:{...v3.manifest.reference,total_score:841}}}),release,pin),null);
   a.equal(await verifySigned(seal({...v3,manifest:{...v3.manifest,reference:{...v3.manifest.reference,games_per_group:9}}}),release,pin),null);
+
+  const course={...payload,manifest:{...payload.manifest,rules_version:'arena-rules-4',mask_probability:'0.0335'}};
+  a.equal((await verifySigned(seal(course),release,pin)).manifest.rules_version,'arena-rules-4');
+  a.equal(await verifySigned(seal({...course,manifest:{...course.manifest,mask_probability:'0.2'}}),release,pin),null);
+  a.equal(await verifySigned(seal({...course,rows:[course.rows[0],{...course.rows[1],group:100}]}),release,pin),null);
 });
 
 test('worker sets strict CSP, caches static assets briefly, keeps API no-store, and skips prior query when unpublished',async()=>{

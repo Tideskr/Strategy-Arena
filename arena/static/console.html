@@ -177,7 +177,7 @@
             <div class="card-head">
               <div>
                 <h2 id="upload-heading" class="card-title">提交新版本</h2>
-                <p class="card-sub">上传单个 Python 文件或直接粘贴代码，通过沙箱验证后自动成为下次冻结版本。</p>
+                <p class="card-sub">上传单个 .py 文件或直接粘贴代码。课程正式作业的同名 .txt 按课程要求另交。</p>
               </div>
               <span class="badge badge-outline">≤ 32 KiB · UTF-8</span>
             </div>
@@ -230,7 +230,7 @@
                     <button id="clear-paste-btn" class="btn btn-ghost btn-xs" type="button" disabled>清空</button>
                   </div>
                 </div>
-                <textarea id="code-paste-input" class="code-editor" rows="11" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="def strategy(*args):&#10;    return &quot;c&quot;"></textarea>
+                <textarea id="code-paste-input" class="code-editor" rows="11" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="def strategy(rs, length, my_id, my_decisions, opp_id, opp_decisions, repay, opp_history_decisions, opp_opp_history_decisions):&#10;    return &quot;c&quot;"></textarea>
                 <div id="paste-size-meter" class="meter" aria-hidden="true"><span></span></div>
                 <dl class="kv file-checks">
                   <dt>UTF-8 编码</dt><dd id="paste-check-utf8">—</dd>
@@ -327,26 +327,26 @@
             <summary class="ref-summary">
               <span>
                 <span class="card-title">策略接口速查</span>
-                <span class="card-sub">入口签名与 <code class="inline">arena-python-3</code> 白名单</span>
+                <span class="card-sub">课程校验版本 <code class="inline">2026.11.08-2</code></span>
               </span>
               <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </summary>
             <div class="ref-body">
-              <p>定义 <code class="inline">def strategy(*args):</code>，接收 9 个位置参数，返回 <code class="inline">'c'</code>（合作）或 <code class="inline">'b'</code>（背叛）。</p>
+              <p>定义 <code class="inline">strategy(rs, length, my_id, my_decisions, opp_id, opp_decisions, repay, opp_history_decisions, opp_opp_history_decisions)</code>，接收 9 个位置参数，返回 <code class="inline">'c'</code>（合作）或 <code class="inline">'b'</code>（背叛）。</p>
               <ol class="arg-list">
-                <li><code>args[0]</code><span>当前轮次（从 0 开始）</span></li>
-                <li><code>args[1]</code><span>本场当前步数（0–24）</span></li>
-                <li><code>args[2]</code><span>己方编号</span></li>
-                <li><code>args[3]</code><span>己方本场已出序列</span></li>
-                <li><code>args[4]</code><span>对手编号</span></li>
-                <li><code>args[5]</code><span>对手本场已出序列</span></li>
-                <li><code>args[6]</code><span>25 步收益表 <code>((T, S, R, P), …)</code></span></li>
-                <li><code>args[7]</code><span>对手最近 20 场历史（己方视角，遮蔽为 <code>'m'</code>）</span></li>
-                <li><code>args[8]</code><span>对手最近 20 场历史（对方视角）</span></li>
+                <li><code>rs</code><span>当前轮次（从 0 开始）</span></li>
+                <li><code>length</code><span>本场当前步数（0–24）</span></li>
+                <li><code>my_id</code><span>己方编号</span></li>
+                <li><code>my_decisions</code><span>己方本场已出序列</span></li>
+                <li><code>opp_id</code><span>对手编号</span></li>
+                <li><code>opp_decisions</code><span>对手本场已出序列</span></li>
+                <li><code>repay</code><span>25 步收益表 <code>((T, S, R, P), …)</code></span></li>
+                <li><code>opp_history_decisions</code><span>对手最近 20 场的行动（遮蔽为 <code>'m'</code>）</span></li>
+                <li><code>opp_opp_history_decisions</code><span>这 20 场中对手的对手所作的行动</span></li>
               </ol>
-              <p><strong>可导入：</strong><span class="module-list"><code>__future__</code><code>bisect</code><code>collections</code><code>dataclasses</code><code>decimal</code><code>fractions</code><code>functools</code><code>heapq</code><code>itertools</code><code>math</code><code>operator</code><code>random</code><code>re</code><code>statistics</code><code>typing</code></span></p>
-              <p class="muted">每一步决策都会重新执行模块顶层代码。顶层初始化计入单步 500 ms 时限。</p>
-              <p class="muted"><code class="inline">random</code> 不含 <code class="inline">SystemRandom</code>。禁止 <code class="inline">global</code> / <code class="inline">nonlocal</code>、可变默认参数以及文件、网络、子进程操作。单步超时 500 ms，单个种子累计 3 次错误后剩余步骤默认合作。</p>
+              <p><strong>可导入：</strong><span class="module-list"><code>__future__</code><code>bisect</code><code>collections</code><code>config</code><code>copy</code><code>dataclasses</code><code>decimal</code><code>enum</code><code>fractions</code><code>functools</code><code>heapq</code><code>itertools</code><code>math</code><code>operator</code><code>random</code><code>statistics</code><code>string</code><code>typing</code></span></p>
+              <p class="muted">两份历史均为 20×25，从旧到新排列。不足 20 场在前面补 m，对应位置同步遮蔽。</p>
+              <p class="muted"><code class="inline">random</code> 不含 <code class="inline">SystemRandom</code>。禁止 <code class="inline">global</code> / <code class="inline">nonlocal</code>、可变默认参数以及文件、网络、子进程操作。单步超时 500 ms，单个种子累计 3 次错误后剩余步骤默认合作，成绩标记为需人工复核。</p>
             </div>
           </details>
         </aside>

@@ -1,1 +1,1 @@
-{"rounds":8,"seed_count":5,"fixed_seeds":null,"mask":0.2,"sampling":"match","history":"immediate","schedule":"shuffle","aggregation":"sum","baselines":{}}
+{"seed_count":5,"fixed_seeds":null,"aggregation":"sum"}

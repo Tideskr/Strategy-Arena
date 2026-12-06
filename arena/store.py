@@ -311,12 +311,15 @@ class Store:
                 frozen=dict(frozen,seq=fseq)
             current_seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,current_id)).fetchone()[0] if current_id is not None else None
             released=frozen is not None and _published_result_available(r,today,ts)
-            report=json.loads(r['result'])['errors'].get(group,{}) if released else None
+            result=json.loads(r['result']) if released else None
+            report=result['errors'].get(group,{}) if result is not None else None
+            review=result.get('needs_review',{}).get(group,0) if result is not None and frozen else None
             estimate,_,_=self._estimate_state(db,team,ts)
             return dict(group=team,name=name[0] if name else None,active=bool(active and active[0]),
                         current=current_id,current_seq=current_seq,current_sha256=current_hash,
-                        versions=versions,events=events,frozen=frozen,errors=report,estimate=estimate)
+                        versions=versions,events=events,frozen=frozen,errors=report,review_seeds=review,estimate=estimate)
     def freeze(self,day,config,revision,at=None):
+        from .course_validation import MAX_COURSE_GROUP
         from .sandbox import EXAMPLES
         boundary=cutoff(day)
         with self.tx(True) as db:
@@ -327,10 +330,17 @@ class Store:
                 return json.loads(old[0])
             configured=db.execute('SELECT config FROM settings WHERE at<? ORDER BY at DESC LIMIT 1',(boundary,)).fetchone()
             if configured:
-                config=json.loads(configured[0])
+                settings=json.loads(configured[0])
+                if config.get('course'):
+                    from .engine import course_league
+                    config=course_league(settings)
+                else:
+                    config=settings
             players={}
             team_names={}
             for (team,) in db.execute('SELECT id FROM teams').fetchall():
+                if config.get('course') and not 1<=team<=MAX_COURSE_GROUP:
+                    continue
                 a=db.execute('SELECT active FROM membership WHERE team=? AND at<? ORDER BY at DESC,seq DESC LIMIT 1',(team,boundary)).fetchone()
                 v=db.execute('SELECT v.id,v.hash, v.code IS NOT NULL AS available FROM selected s JOIN versions v ON v.id=s.version WHERE s.team=? AND s.at<? ORDER BY s.at DESC,s.seq DESC LIMIT 1',(team,boundary)).fetchone()
                 if a and a[0] and v:
@@ -372,7 +382,7 @@ class Store:
         with self.tx(True) as db:
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(now(),dump(config)))
     def admin_overview(self):
-        from .engine import DEFAULT
+        from .engine import DEFAULT, course_league
         today=day_at(now())
         tomorrow=(date.fromisoformat(today)+timedelta(days=1)).isoformat()
         with self.tx() as db:
@@ -401,16 +411,19 @@ class Store:
                     current=manifest['config']
                 seed_count=len(manifest.get('seeds',()))
                 ref_error_count=0
+                review_teams=[]
                 if row['result']:
                     res_obj=json.loads(row['result'])
                     ref_errs=(res_obj.get('ref_errors') or {}).get('20000') or {}
                     ref_error_count=sum(ref_errs.values())
+                    if row['published']:
+                        review_teams=sorted(map(int,res_obj.get('needs_review',{})))
                 runs.append(dict(day=row['day'],status=row['status'],published=bool(row['published']),
                                  finished=seed_count if row['status']=='ready' else row['finished'],
-                                 seed_count=seed_count,ref_error_count=ref_error_count))
+                                 seed_count=seed_count,ref_error_count=ref_error_count,review_teams=review_teams))
             def settings(day):
                 row=db.execute('SELECT config FROM settings WHERE at<? ORDER BY at DESC LIMIT 1',(cutoff(day),)).fetchone()
-                return json.loads(row['config']) if row else DEFAULT
+                return course_league(json.loads(row['config']) if row else DEFAULT)
             def rule_view(config):
                 ref=config.get('reference')
                 return config | {'fixed_seeds':config['fixed_seeds'] is not None,

@@ -1,9 +1,34 @@
+import hashlib
 import json
+import random
 import unittest
-from arena.engine import config_of, estimate_seed, run, rank, PAYOUT
+from arena.engine import DEFAULT, config_of, course_league, estimate_seed, run, rank, PAYOUT
 from arena.guest import load, execute
 
 class Engine(unittest.TestCase):
+    def test_course_schedule_and_observations_match_the_2026_package(self):
+        seed=2024
+        rng=random.Random(seed*1000+3)
+        observed=[]
+        def call(player,args,_):
+            if player==1:
+                move=args[5][-1] if args[5] else 'c'
+            elif player==2:
+                move='b'
+            elif player==3:
+                move=rng.choice(('c','b'))
+            else:
+                row=args[7][-1]
+                move='b' if 0<row.count('m')<len(row) else 'c'
+            observed.append((args,move))
+            return move,None
+        result=run((1,2,3,4),call,seed,course_league(DEFAULT))
+        self.assertEqual(result['scores'],{1:88,2:974,3:-184,4:-1100})
+        self.assertEqual(len(observed),2400)
+        # Trace from the official package's run_tournament for the same four policies.
+        self.assertEqual(hashlib.sha256(repr(observed).encode()).hexdigest(),
+                         'e94ff0a1b01c187fc41ab37775cc1308035d0419ffc9fa6578385d20e94a5ec6')
+
     def test_payoff_and_simultaneity(self):
         for a,b,expected in [('c','c',(70,70)),('b','b',(-45,-45)),('b','c',(120,-170))]:
             calls=[]

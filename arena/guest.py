@@ -3,10 +3,11 @@ import contextlib
 import decimal
 import inspect
 import json
+import random
 import sys
 from types import ModuleType
 
-from arena.course_policy import BUILTINS, PolicyError, VERSION, importer, load
+from arena.course_policy import BUILTINS, PolicyError, REFERENCE_ID, VERSION, importer, load
 from arena.task_guard import VERSION as TASK_GUARD_VERSION, apply as apply_task_guard
 
 HANDSHAKE = 'ready:' + VERSION
@@ -26,11 +27,11 @@ def freeze(x):
     return tuple(freeze(v) for v in x) if isinstance(x,list) else x
 
 
-def execute(code, args, seed):
+def execute(code, args, seed, *, course=False, course_random=None):
     """Fresh strategy globals and random stream per decision."""
     module = ModuleType(_MODULE)
     namespace = vars(module)
-    namespace['__builtins__'] = {**BUILTINS, '__import__':importer(seed)}
+    namespace['__builtins__'] = {**BUILTINS, '__import__':importer(seed, course=course, course_random=course_random)}
     prior = sys.modules.get(_MODULE, _ABSENT)
     sys.modules[_MODULE] = module
     try:
@@ -61,7 +62,17 @@ def main(production=False):
             print('guard_failed',flush=True)
             return
     try:
-        code = load(json.loads(raw))
+        request = json.loads(raw)
+        course = isinstance(request, dict)
+        code = load(request['source'] if course else request, course=course)
+        streams = {}
+        if course:
+            for key, value in request['random'].items():
+                if isinstance(value, int):
+                    streams[key] = random.Random(value)
+                else:
+                    streams[key] = random.Random(0)
+                    streams[key].setstate((value[0], tuple(value[1]), value[2]))
     except (PolicyError,SyntaxError):
         print('policy',flush=True)
         return
@@ -69,7 +80,7 @@ def main(production=False):
         print('rejected',flush=True)
         return
     try:
-        execute(code,None,0)  # verify the callable signature
+        execute(code, None, 0, course=course)  # verify the callable signature
         print(PRODUCTION_HANDSHAKE if production else HANDSHAKE,flush=True)
     except BaseException:
         print('rejected',flush=True)
@@ -77,9 +88,24 @@ def main(production=False):
     for line in sys.stdin.buffer:
         try:
             args,seed = json.loads(line)
-            print(execute(code,args,seed),flush=True)
+            stream = streams.get('reference' if REFERENCE_ID in (args[2], args[4]) else 'league') if streams else None
         except BaseException:
             print('exception',flush=True)
+            continue
+        state_before = None
+
+        def use_random():
+            nonlocal state_before
+            state_before = stream.getstate()
+            return stream
+
+        try:
+            result = execute(code,args,seed,course=course,course_random=use_random if stream is not None else None)
+        except BaseException:
+            result = 'exception'
+        if state_before is not None and (state_after := stream.getstate()) != state_before:
+            result = json.dumps([result, state_after], separators=(',',':'))
+        print(result,flush=True)
 
 if __name__ == '__main__':
     main(production=sys.argv[1:]==['--production-sandbox'])
