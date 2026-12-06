@@ -356,7 +356,7 @@ function renderRuns(o) {
     const noSeeds = run.status === 'empty';
     return h('li', null,
       h('span', { className: 'run-day', text: run.day.slice(5) }),
-      h('span', { className: 'run-seeds', text: noSeeds ? '无对局' : `${run.finished}/${run.seed_count} 种子${run.published ? '' : ' · 未发布'}` }),
+      h('span', { className: 'run-seeds', text: run.seed_count === 0 ? '未冻结' : noSeeds ? '无对局' : `${run.finished}/${run.seed_count} 种子${run.published ? '' : ' · 未发布'}` }),
       h('span', { className: `badge ${meta.tone}`, text: meta.label }),
     );
   }));

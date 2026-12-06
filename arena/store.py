@@ -34,6 +34,14 @@ def dump(data):
 def _published_result_available(run, day, at):
     return bool(run and run['status']=='ready' and run['published'] and run['result'] and at>=cutoff(day,8))
 
+def has_estimate_snapshots(seed):
+    if 'round_snapshots' not in seed:
+        return False
+    if 'match_error_counts' in seed:
+        return True
+    # Legacy results with errors cannot reconstruct when a budget was exhausted.
+    return not (any(seed['errors'].values()) or any(seed.get('ref_errors',{}).values()))
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS teams(id INTEGER PRIMARY KEY, token TEXT UNIQUE, invite TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS team_names(seq INTEGER PRIMARY KEY, team INTEGER NOT NULL, at INTEGER NOT NULL, name TEXT NOT NULL);
@@ -43,6 +51,7 @@ CREATE TABLE IF NOT EXISTS selected(seq INTEGER PRIMARY KEY, team INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, team INTEGER NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs(day TEXT PRIMARY KEY, manifest TEXT NOT NULL, status TEXT NOT NULL, result TEXT, published INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS seeds(day TEXT NOT NULL, idx INTEGER NOT NULL, state TEXT, result TEXT, PRIMARY KEY(day,idx));
+CREATE TABLE IF NOT EXISTS reference_sources(sha256 TEXT PRIMARY KEY, code BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(at INTEGER PRIMARY KEY, config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS retired(team INTEGER PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_invites(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, team INTEGER NOT NULL, action TEXT NOT NULL);
@@ -243,13 +252,15 @@ class Store:
                 else:
                     seeds=db.execute('SELECT result FROM seeds WHERE day=? ORDER BY idx',(today,)).fetchall()
                     has_snaps=len(seeds)==len(manifest['seeds']) and all(
-                        s['result'] and 'round_snapshots' in json.loads(s['result']) for s in seeds
+                        s['result'] and has_estimate_snapshots(json.loads(s['result'])) for s in seeds
                     )
                     if has_snaps:
                         available,mode=True,'mean_field'
                     else:
-                        reason='今日场次未记录分轮快照，明日 08:00 后可用'
-        info=dict(day=today,available=available,reason=reason,mode=mode,window='08:00–23:30',record=record)
+                        reason='今日场次缺少估榜所需快照，明日 08:00 后可用'
+        publication_pending=not released and (not run_row or run_row['status'] not in ('empty','expired'))
+        info=dict(day=today,available=available,reason=reason,mode=mode,window='08:00–23:30',record=record,
+                  publication_pending=publication_pending)
         return info,current_id,mode
     def request_estimate(self,team,at=None,*,expected_version=None,token=None):
         with self.tx(True) as db:
@@ -348,7 +359,9 @@ class Store:
                     ref_src=Path(ref['path']).read_bytes()
                     if not 0<len(ref_src)<=32768:
                         raise RuntimeError('reference source must be 1..32768 bytes')
-                    m['reference']=dict(name=ref['name'],path=ref['path'],sha256=digest(ref_src))
+                    sha256=digest(ref_src)
+                    db.execute('INSERT OR IGNORE INTO reference_sources VALUES(?,?)',(sha256,ref_src))
+                    m['reference']=dict(name=ref['name'],sha256=sha256)
                 else:
                     ref_src=EXAMPLES[ref['name']]
                     m['reference']=dict(name=ref['name'],example=ref['name'],sha256=digest(ref_src))
@@ -384,9 +397,9 @@ class Store:
                   FROM runs ORDER BY day DESC LIMIT 14
             """):
                 manifest=json.loads(row['manifest'])
-                if row['day']==today:
+                if row['day']==today and not manifest.get('missed'):
                     current=manifest['config']
-                seed_count=len(manifest['seeds'])
+                seed_count=len(manifest.get('seeds',()))
                 ref_error_count=0
                 if row['result']:
                     res_obj=json.loads(row['result'])
@@ -424,6 +437,9 @@ class Store:
                 for v in json.loads(manifest)['players'].values():
                     if 'version' in v:
                         keep.add(v['version'])
+            db.execute("""DELETE FROM reference_sources WHERE NOT EXISTS (
+                SELECT 1 FROM runs WHERE (status IN ('frozen','running') OR day=?)
+                  AND json_extract(manifest,'$.reference.sha256')=reference_sources.sha256)""",(today,))
             for (vid,) in db.execute("SELECT version FROM estimates WHERE status IN ('queued','running')"):
                 keep.add(vid)
             for (team,) in db.execute('SELECT id FROM teams WHERE id NOT IN (SELECT team FROM retired)'):

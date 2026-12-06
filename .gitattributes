@@ -1,0 +1,3 @@
+/deploy/sandbox-bin/docker text eol=lf
+/deploy/strategy-arena-docker text eol=lf
+/deploy/backup-sqlite.py text eol=lf

@@ -49,8 +49,8 @@ export const STATUS_META = {
     badgeClass: 'status-expired',
     icon: 'x',
     tone: 'is-bad',
-    title: '今日评测超出重试窗口',
-    desc: '评测在最长重试窗口内未能全部完成，已停止重试，不会发布缺少种子的排行榜。',
+    title: '场次已过期',
+    desc: '本场次未能在重试窗口内完成，已停止处理。',
   },
 };
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import sys
+from tempfile import mkstemp
 
 SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
 
@@ -18,11 +19,10 @@ def backup_db(source: Path, dest_dir: Path, keep_days: int) -> Path:
     os.chmod(dest_dir, 0o700)
 
     stamp = datetime.now(SH).strftime('%Y%m%d-%H%M%S')
-    tmp_path = dest_dir / f'.arena-{stamp}.sqlite3.tmp'
-    final_path = dest_dir / f'arena-{stamp}.sqlite3'
-
-    fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    fd, filename = mkstemp(prefix=f'.arena-{stamp}-', suffix='.sqlite3.tmp', dir=dest_dir)
     os.close(fd)
+    tmp_path = Path(filename)
+    final_path = tmp_path.with_name(tmp_path.name.removeprefix('.').removesuffix('.tmp'))
     try:
         src = sqlite3.connect(f'{source.resolve().as_uri()}?mode=ro', uri=True, timeout=30)
         try:
@@ -33,11 +33,9 @@ def backup_db(source: Path, dest_dir: Path, keep_days: int) -> Path:
                 dst.close()
         finally:
             src.close()
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, final_path)
-    except BaseException:
+        os.link(tmp_path, final_path)
+    finally:
         tmp_path.unlink(missing_ok=True)
-        raise
 
     if keep_days > 0:
         cutoff_ts = (datetime.now(SH) - timedelta(days=keep_days)).timestamp()

@@ -1,3 +1,4 @@
+from datetime import datetime
 import os
 from pathlib import Path
 import runpy
@@ -5,7 +6,7 @@ import sqlite3
 import stat
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from arena.store import Store
 
@@ -63,3 +64,18 @@ class StorePermissions(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o600)
             with sqlite3.connect(path) as backup:
                 self.assertEqual(backup.execute('SELECT id FROM teams').fetchone()[0],123)
+
+    def test_two_backups_in_same_second_keep_both_snapshots(self):
+        script=Path(__file__).resolve().parents[1]/'deploy'/'backup-sqlite.py'
+        backup_db=runpy.run_path(str(script))['backup_db']
+        store=Store(self.path)
+        out=self.path.parent/'backups'
+        with patch.dict(backup_db.__globals__,{'datetime':Mock(now=lambda tz:datetime(2026,11,1,tzinfo=tz))}):
+            store.invite(8)
+            first=backup_db(self.path,out,0)
+            store.invite(9)
+            second=backup_db(self.path,out,0)
+        self.assertNotEqual(first,second)
+        for path, expected in ((first,1),(second,2)):
+            with sqlite3.connect(path) as backup:
+                self.assertEqual(backup.execute('SELECT COUNT(*) FROM teams').fetchone()[0],expected)

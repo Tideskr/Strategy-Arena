@@ -178,9 +178,10 @@ function renderSnapshot(snapshot) {
   $('status-badge').className = `badge badge-dot badge-lg ${meta.badgeClass}`;
   $('status-text').textContent = meta.label;
   $('status-sub').textContent = `${isToday ? '今日场次' : '归档场次'} · ${snapshot.day}`;
-  $('config-primary').textContent = `${snapshot.groups} 组 · ${snapshot.rounds} 轮`;
-  $('config-secondary').textContent = `${snapshot.seed_count} 个种子 · ${snapshot.aggregation === 'sum' ? '总分相加' : '取最高分'}`;
-  $('board-subtitle').textContent = `${snapshot.day} · ${snapshot.groups} 组参赛 · ${snapshot.rounds} 轮 · ${snapshot.seed_count} 个种子`;
+  const noParticipants = snapshot.status === 'expired' && snapshot.groups === 0;
+  $('config-primary').textContent = noParticipants ? '—' : `${snapshot.groups} 组 · ${snapshot.rounds} 轮`;
+  $('config-secondary').textContent = noParticipants ? '—' : `${snapshot.seed_count} 个种子 · ${snapshot.aggregation === 'sum' ? '总分相加' : '取最高分'}`;
+  $('board-subtitle').textContent = noParticipants ? snapshot.day : `${snapshot.day} · ${snapshot.groups} 组参赛 · ${snapshot.rounds} 轮 · ${snapshot.seed_count} 个种子`;
 
   updateDateControls(snapshot);
   updateClock();
@@ -289,8 +290,9 @@ async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
 
 function shouldAutoRefresh() {
   if (document.hidden || state.loading) return false;
-  // Archived days are final; only the live day changes.
-  return state.targetDay === undefined || state.targetDay === state.today;
+  return state.targetDay === undefined || state.targetDay === state.today || (
+    state.snapshot?.day === state.targetDay && ['running', 'waiting', 'delayed'].includes(state.snapshot.status)
+  );
 }
 
 /* ---------- Events ---------- */

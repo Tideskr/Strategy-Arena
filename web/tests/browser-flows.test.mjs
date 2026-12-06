@@ -20,6 +20,7 @@ class Element {
   removeEventListener(event) { this.listeners.delete(event); }
   emit(event, properties = {}) { return this.listeners.get(event)({ preventDefault() {}, ...properties }); }
   setAttribute() {}
+  removeAttribute() {}
   focus() {}
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
@@ -181,12 +182,82 @@ test('estimate sends the confirmed version and keeps the queue result if refresh
   assert.equal($('run-estimate-btn').disabled, true);
 });
 
+test('team console refreshes while publication is delayed and stops when published', async () => {
+  let time = Date.parse('2026-11-29T07:58:00+08:00');
+  let published = false;
+  let requests = 0;
+  class ControlledDate extends Date { static now() { return time; } }
+  const { $, intervals, globals } = page(async () => {
+    requests += 1;
+    return response(profile(1, { current: 1, current_seq: 1,
+      estimate: { available: published, publication_pending: !published } }));
+  });
+  runInNewContext(consoleSource, { ...globals, Date: ControlledDate });
+  await login($, 'team-test-token');
+
+  const at = async (clock) => {
+    time = Date.parse(`2026-11-29T${clock}+08:00`);
+    intervals.get(1000)();
+    await tick();
+  };
+  await at('08:00:00');
+  await at('08:01:00');
+  assert.equal($('run-estimate-btn').disabled, true);
+  published = true;
+  await at('08:12:00');
+  assert.equal($('run-estimate-btn').disabled, false);
+  const afterRelease = requests;
+  await at('08:13:00');
+  assert.equal(requests, afterRelease);
+});
+
+test('renaming refreshes the full profile after superseding a pending request', async () => {
+  let completeName, completeRefresh;
+  let requests = 0;
+  const { $ } = consolePage(async (url) => {
+    if (url === './api/name') return new Promise((resolve) => { completeName = resolve; });
+    if (requests++ === 0) return response(profile(1, { current: 1, current_seq: 1 }));
+    if (requests === 2) return new Promise((resolve) => { completeRefresh = resolve; });
+    return response(profile(1, { name: 'Renamed', current: 2, current_seq: 2 }));
+  });
+  await login($, 'team-test-token');
+  $('team-name-input').value = 'Renamed';
+  const save = $('team-name-form').emit('submit');
+  const refresh = $('refresh-me-btn').emit('click');
+  completeName(response({ name: 'Renamed' }));
+  await save;
+  completeRefresh(response(profile(1, { name: 'Old', current: 1, current_seq: 1 })));
+  await refresh;
+  assert.equal($('team-heading').textContent, 'Renamed');
+  assert.equal($('kpi-current').textContent, 'v2');
+});
+
 const today = '2026-12-05';
 const archive = '2026-12-04';
 const snapshot = (day, proof) => ({
   day, today, days: [archive], groups: 1, rounds: 1, seed_count: 1, aggregation: 'sum',
   status: proof ? 'published' : 'running',
   ...(proof ? { rows: [{ group: 6, score: 0, rank: 1 }], verification: 'signed', proof } : {}),
+});
+
+test('late archives are polled until their result is published', async () => {
+  let published = false;
+  const calls = [];
+  const { $, intervals } = boardPage(async (url) => {
+    calls.push(url);
+    const day = url.includes(archive) ? archive : today;
+    if (published && day === archive) return response(snapshot(day, { key_id: 'test' }));
+    return response({ ...snapshot(day), status: 'delayed' });
+  });
+  await tick();
+  await $('day-select').emit('change', { target: { value: archive } });
+  published = true;
+  intervals.get(60_000)();
+  await tick();
+  assert.deepEqual(calls, ['/api/league', `/api/league?day=${archive}`, `/api/league?day=${archive}`]);
+  intervals.get(60_000)();
+  await tick();
+  assert.equal(calls.length, 3);
 });
 
 test('a pending archive request is kept and its failed target is retried', async () => {

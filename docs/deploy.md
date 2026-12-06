@@ -77,6 +77,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
    - 将发布提交部署至仅 root 可写的 `/opt/strategy-arena`。将固定镜像记录为 `ARENA_SANDBOX_IMAGE=sha256:…`，提交 SHA 记录为 `ARENA_REVISION=…`，写入该发布目录下仅 root 可写且服务账号可读的 `release.env`。
    - 参照 [.env.example](../.env.example) 创建仅 root 可读的 `/etc/strategy-arena.env`，禁止在生产设 `ARENA_DEMO=1`。将 `/var/lib/strategy-arena` 设为 `arena:arena` 和 `2770`，SQLite 主文件及已有 WAL/SHM 设为 `arena:arena` 和 `0660`。新库需先创建空文件并设好权限。已有 `.tick.lock` 归 `arena-publish` 所有，`.work.lock` 归 `arena` 所有，各自使用 `0600`。
    - API 和评测账号 `arena` 通过限定命令管理 Arena 来宾。安装 `deploy/strategy-arena-docker` 到 `/usr/local/sbin/strategy-arena-docker`（`root:root`、`0755`），将 `deploy/sandbox-bin/docker` 设为可执行，并用 `visudo -cf` 检查 `deploy/strategy-arena-docker.sudoers` 后安装到 `/etc/sudoers.d/strategy-arena-docker`（`root:root`、`0440`）。移除 `arena` 的 `docker` 组权限。发布账号不需要任何 Docker 权限。
+   - 从 Windows 打包后，确认归档中两个 Docker 入口与 `deploy/backup-sqlite.py` 使用 LF 换行。仓库通过 `.gitattributes` 固定这些文件的换行格式。
 2. **启用 systemd 服务与反向代理**：
    - 安装 [deploy/](../deploy/) 下的 systemd 单元并核对 Python 路径：启动 `strategy-arena-api.service`，启用 `strategy-arena-tick.timer`（每分钟第 0 秒执行冻结与发布同步）和 `strategy-arena-worker.timer`（第 15 秒独立执行/恢复评测）。
    - 参照 [deploy/nginx.example.conf](../deploy/nginx.example.conf) 配置可信 TLS 网关、36 KiB 请求体上限、速率/并发限制与缓冲，确保日志不记录 `Authorization` 头、请求体或源码内容。

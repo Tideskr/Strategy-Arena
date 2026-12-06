@@ -32,6 +32,7 @@ const fullFormatter = { format: (ms) => { const p = bjParts(ms); return `${p.y}/
 const session = {
   epoch: 0,
   profileRequest: 0,
+  profileRequestedAt: 0,
   token: '',
   profile: null,
   submitting: false,
@@ -148,7 +149,8 @@ function formatDuration(ms) {
 
 let profileWindow;
 function updateClocks() {
-  const now = Date.now() + session.clockOffsetMs;
+  const localNow = Date.now();
+  const now = localNow + session.clockOffsetMs;
   const nextFreeze = Math.floor((now + OFFSET_MS) / DAY_MS) * DAY_MS - OFFSET_MS + DAY_MS;
   const countdown = formatDuration(nextFreeze - now);
   const clock = clockFormatter.format(now);
@@ -158,10 +160,16 @@ function updateClocks() {
   $('ws-beijing-clock').textContent = clock;
   const elapsed = now - (nextFreeze - DAY_MS);
   // The host's once-a-minute tick may still be saving the freeze or publication at the boundary.
-  const boundary = [0, 60_000, 8 * 3600_000, 8 * 3600_000 + 60_000, (23 * 60 + 30) * 60_000]
+  const release = 8 * 3600_000;
+  const estimateClose = (23 * 60 + 30) * 60_000;
+  const boundary = [0, 60_000, release, estimateClose]
     .findLast((time) => elapsed >= time);
   const currentWindow = nextFreeze - DAY_MS + boundary;
-  if (profileWindow !== undefined && profileWindow !== currentWindow && session.profile) {
+  const crossedBoundary = profileWindow !== undefined && profileWindow !== currentWindow;
+  const waitingForPublication = elapsed >= release
+    && session.profile?.estimate?.publication_pending && localNow - session.profileRequestedAt >= 60_000;
+  if (document.hidden) return;
+  if (session.profile && (crossedBoundary || waitingForPublication)) {
     guarded(() => refreshProfile({ silent: true })).catch(() => {});
   }
   profileWindow = currentWindow;
@@ -613,6 +621,7 @@ function renderEvents(events) {
 async function refreshProfile({ silent = false } = {}) {
   const epoch = session.epoch;
   const request = ++session.profileRequest;
+  session.profileRequestedAt = Date.now();
   const data = await api('me');
   if (epoch !== session.epoch || request !== session.profileRequest) return undefined;
   renderProfile(data);
@@ -1074,6 +1083,7 @@ async function handleSaveName(event) {
     renderProfile({ ...session.profile, name: saved.name });
     input.value = saved.name;
     toast('组名已保存，下次冻结后随榜单公开', 'success');
+    await refreshAfterChange(epoch);
   } catch (err) {
     if (epoch === session.epoch) toast(err.message, 'error');
   } finally {

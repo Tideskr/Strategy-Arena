@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from .engine import DEFAULT, config_of, estimate_seed, rank, run
 from .pool import GuestPool
 from .sandbox import EXAMPLES, Guest, SandboxUnavailable, preflight, verify_evaluator_clear
-from .store import ESTIMATE_EXACT_LIMIT, Store, cutoff, day_at, digest, dump, now
+from .store import ESTIMATE_EXACT_LIMIT, Store, cutoff, day_at, digest, dump, has_estimate_snapshots, now
 
 def _int_setting(name, default, low, high):
     try:
@@ -31,6 +31,18 @@ def eval_scope(path):
 
 REF_ID = 20000
 _seed_stop = None
+
+def _reference_source(db, ref):
+    if 'example' in ref:
+        source=EXAMPLES[ref['example']]
+    elif 'path' in ref:
+        source=Path(ref['path']).read_bytes()
+    else:
+        row=db.execute('SELECT code FROM reference_sources WHERE sha256=?',(ref['sha256'],)).fetchone()
+        source=row[0] if row else None
+    if source is None or digest(source)!=ref['sha256']:
+        raise ValueError('frozen reference integrity failure')
+    return source
 
 def _init_seed_worker(stop):
     global _seed_stop
@@ -62,9 +74,7 @@ def seed_job(path, m, idx, demo, deadline):
                 raise RuntimeError('frozen source integrity failure')
             guests[int(p)] = Guest(src,demo,scope=None if demo else eval_scope(path))
         if ref:
-            ref_src=Path(ref['path']).read_bytes() if ref.get('path') else EXAMPLES[ref['example']]
-            if digest(ref_src)!=ref['sha256']:
-                raise RuntimeError('frozen reference integrity failure')
+            ref_src=_reference_source(db,ref)
             guests[REF_ID] = Guest(ref_src,demo,scope=None if demo else eval_scope(path))
     live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,64)
     batch=_int_setting('ARENA_CHECKPOINT_MATCHES',16,1,128)
@@ -213,13 +223,13 @@ def run_estimate(store, day, team, demo, deadline=None):
             seed_rows=db.execute('SELECT idx,result FROM seeds WHERE day=? ORDER BY idx',(day,)).fetchall()
             if len(seed_rows)!=len(manifest['seeds']):
                 db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
-                           (now(),'今日场次缺少分轮历史快照，明日 08:00 后可用',day,team))
+                           (now(),'今日场次缺少估榜所需快照，明日 08:00 后可用',day,team))
                 return None
             for sr in seed_rows:
                 obj=json.loads(sr['result']) if sr['result'] else {}
-                if 'round_snapshots' not in obj:
+                if not has_estimate_snapshots(obj):
                     db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
-                               (now(),'今日场次缺少分轮历史快照，明日 08:00 后可用',day,team))
+                               (now(),'今日场次缺少估榜所需快照，明日 08:00 后可用',day,team))
                     return None
                 seed_snaps.append(obj)
         db.execute("UPDATE estimates SET status='running',mode=?,error=NULL WHERE day=? AND team=?",(mode,day,team))
@@ -227,15 +237,13 @@ def run_estimate(store, day, team, demo, deadline=None):
     try:
         if ref:
             try:
-                ref_src=Path(ref['path']).read_bytes() if ref.get('path') else EXAMPLES[ref['example']]
-            except OSError:
-                ref_src=None
-            if ref_src is None or digest(ref_src)!=ref['sha256']:
+                with store.tx() as db:
+                    sources[REF_ID]=_reference_source(db,ref)
+            except (OSError,ValueError):
                 with store.tx(True) as db:
                     db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
                                (now(),'强基准源码不可读或校验失败，暂无法估榜',day,team))
                 return None
-            sources[REF_ID]=ref_src
         if not demo:
             verify_evaluator_clear(eval_scope(store.path))
         preflight(demo)
@@ -263,7 +271,8 @@ def run_estimate(store, day, team, demo, deadline=None):
                 else:
                     snap=seed_snaps[idx]
                     res=estimate_seed(team,guests,call,seed,manifest['config'],snap['round_snapshots'],
-                                      ref_id=REF_ID if ref else None,ref_snapshots=snap.get('ref_snapshots'))
+                                      ref_id=REF_ID if ref else None,ref_snapshots=snap.get('ref_snapshots'),
+                                      match_error_counts=snap.get('match_error_counts'))
                     seed_scores.append(res['score'])
                     seed_errors.append(res['errors'])
                     if ref:
@@ -327,6 +336,9 @@ def run_estimate(store, day, team, demo, deadline=None):
         return None
 
 def publish_payload(m,r,at):
+    if m.get('missed'):
+        return dict(day=m['day'],status='expired',groups=0,rounds=DEFAULT['rounds'],
+                    seed_count=DEFAULT['seed_count'],aggregation=DEFAULT['aggregation'])
     released=at>=m['publish_at']
     status=r['status']
     result=json.loads(r['result']) if r['result'] else None
@@ -390,7 +402,10 @@ def revision(demo):
 def compatible_revision(frozen, current):
     """Compare evaluation-critical revision fields; allow host Python patch bumps."""
     keys=('code','release','mode','sandbox_image','rules_version')
-    return isinstance(frozen,dict) and all(frozen.get(k)==current.get(k) for k in keys)
+    if not isinstance(frozen,dict) or any(frozen.get(k)!=current.get(k) for k in keys):
+        return False
+    python=frozen.get('host_python')
+    return isinstance(python,str) and python.split('.')[:2]==current['host_python'].split('.')[:2]
 
 def tick(store,demo,at=None):
     """Short control-plane tick; never waits for or enters a seed worker."""
@@ -403,6 +418,14 @@ def tick(store,demo,at=None):
         print(f'daily freeze failed ({type(exc).__name__}); will retry',file=sys.stderr)
     with store.tx(True) as db:
         first_kept=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
+        # Record elapsed days with no freeze after the league's first recorded day.
+        db.execute("""WITH RECURSIVE calendar(day) AS (
+            SELECT MIN(day) FROM runs WHERE day<?
+            UNION ALL SELECT date(day,'+1 day') FROM calendar WHERE date(day,'+1 day')<?
+        ) INSERT INTO runs(day,manifest,status)
+            SELECT day,json_object('day',day,'missed',json('true')),'expired' FROM calendar
+            WHERE day IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.day=calendar.day)""",
+                   (first_kept,first_kept))
         db.execute("UPDATE runs SET status='expired',result=NULL WHERE day<? AND status IN ('frozen','running')",
                    (first_kept,))
         db.execute("""UPDATE seeds SET state=NULL,result=NULL WHERE day IN

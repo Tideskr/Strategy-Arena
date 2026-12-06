@@ -202,3 +202,25 @@ class Engine(unittest.TestCase):
             self.assertFalse(any(entry[0]==1 for entry in snapshots['1'][str(opponent)]))
         estimate=estimate_seed(1,roster,decide,0,cfg,snapshots)
         self.assertEqual(estimate['score'],full['scores'][1])
+
+    def test_estimate_applies_errors_observed_before_the_target_match(self):
+        cfg=config_of({'rounds':1,'mask':0,'history':'round','schedule':'sorted','reference':{'name':'tft'}})
+        target, reference = 11, 20000
+        roster=[*range(1,12),reference]
+
+        def decide(group,args,seed):
+            if group in (1,reference):
+                return ('c','exception') if args[4]==2 else ('b',None)
+            return 'c',None
+
+        frames=[]
+        official=run(roster,decide,7,cfg,ref_id=reference,record_snapshots=True,checkpoint_matches=4,
+                     checkpoint=lambda state:frames.append(json.loads(json.dumps(state))))
+        resumed=run(roster,decide,7,cfg,start=frames[0],ref_id=reference,record_snapshots=True)
+        self.assertEqual(official['match_error_counts'],resumed['match_error_counts'])
+        estimate=estimate_seed(target,roster,decide,7,cfg,official['round_snapshots'],ref_id=reference,
+                               ref_snapshots=official['ref_snapshots'],match_error_counts=resumed['match_error_counts'])
+        self.assertEqual(estimate['score'],official['scores'][target])
+        self.assertEqual(estimate['score'],700)
+        self.assertEqual(estimate['ref_score'],official['ref_scores'][target])
+        self.assertEqual(estimate['ref_score'],70)

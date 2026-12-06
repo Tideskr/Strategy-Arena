@@ -45,6 +45,12 @@ def _visible(rows, key, prob):
                            tuple('m' if f else x for f,x in zip(flags,b))))
     return tuple(zip(*hidden))
 
+def _reference_order(students, seed, rnd, schedule):
+    order = list(students)
+    if schedule == 'shuffle':
+        random.Random(derive(seed, 'ref_schedule', rnd)).shuffle(order)
+    return order
+
 def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_matches=16, *, ref_id=None, record_snapshots=False):
     """One seed. A checkpoint always describes a boundary between complete matches.
 
@@ -97,8 +103,14 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                 hist_opps[int(k)].extend(entries)
         round_snapshots = dict(start['round_snapshots']) if start and 'round_snapshots' in start else {}
         ref_snapshots = dict(start['ref_snapshots']) if start and 'ref_snapshots' in start else {}
+        match_error_counts = dict(start.get('match_error_counts', {})) if start else {}
     else:
         hist_opps = round_snapshots = ref_snapshots = None
+
+    def record_errors(rnd, a, b, before, after):
+        counts = [sum(after[p].values()) - sum(before[p].values()) for p in (a, b)]
+        if any(counts):
+            match_error_counts[f'{rnd}:{a}:{b}'] = counts
 
     def save(rnd, match, round_history=None, *, ref_match=None, ref_round_history=None):
         frame = dict(next_round=rnd, next_match=match, scores=dict(scores),
@@ -117,6 +129,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
         if record_snapshots:
             frame['history_opps'] = {k: list(v) for k, v in hist_opps.items()}
             frame['round_snapshots'] = round_snapshots
+            frame['match_error_counts'] = match_error_counts
             if ref_id is not None:
                 frame['ref_snapshots'] = ref_snapshots
         checkpoint(frame)
@@ -180,6 +193,8 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                 raise
             scores[a]+=score_a
             scores[b]+=score_b
+            if record_snapshots:
+                record_errors(rnd, a, b, errors, match_errors)
             errors.update(match_errors)
             calls+=match_calls
             hist[a].append((moves[a], moves[b]))
@@ -199,9 +214,7 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
             # reference history within the round (no intra-round order advantage), and
             # shuffle match order per round under schedule='shuffle' so the rolling
             # 20-match ref_hist window is an unbiased sample across group numbers.
-            ref_order = list(students)
-            if config['schedule'] == 'shuffle':
-                random.Random(derive(seed, 'ref_schedule', rnd)).shuffle(ref_order)
+            ref_order = _reference_order(students, seed, rnd, config['schedule'])
             ref_offset = first_ref_match if resuming_reference else 0
             # A resumed exhibition must use the view from before the first bout.
             if resuming_reference:
@@ -251,6 +264,8 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
                     raise
                 ref_scores[p] += score_p
                 ref_opp_scores[p] += score_ref
+                if record_snapshots:
+                    record_errors(rnd, p, ref_id, ref_errors, match_errors)
                 ref_errors.update(match_errors)
                 ref_hist.append((moves[ref_id], moves[p]))
                 completed = idx + 1
@@ -266,18 +281,20 @@ def run(players, call, seed, config, start=None, checkpoint=None, checkpoint_mat
         out['ref_errors'] = ref_errors
     if record_snapshots:
         out['round_snapshots'] = round_snapshots
+        out['match_error_counts'] = match_error_counts
         if ref_id is not None:
             out['ref_snapshots'] = ref_snapshots
     return out
 
 
-def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_id=None, ref_snapshots=None):
+def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_id=None, ref_snapshots=None,
+                  match_error_counts=None):
     """Mean-field incremental single-seed estimate for one target team against a frozen roster.
 
     - Keeps target's own 20-match rolling history live and dynamically evolving across rounds
       so opponents observe target's real reputation trajectory.
-    - Uses per-round background history snapshots for opponents, substituting any prior entry
-      against target with target's latest match against that opponent to push error to O(1/N^2).
+    - Replays observed error counts from background matches in schedule order, while
+      recomputing decisions and errors when the target is playing.
     """
     roster = sorted({*(p for p in players if p != ref_id), target})
     opponents = [p for p in roster if p != target]
@@ -287,6 +304,7 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
     target_score = 0
     target_errors = {}
     opp_errors = {p: {} for p in opponents}
+    match_error_counts = match_error_counts or {}
     target_hist = deque(maxlen=20)
     history_vs_target = {p: [] for p in opponents}
     calls = 0
@@ -301,11 +319,16 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
         pairs = list(combinations(roster, 2))
         if config['schedule'] == 'shuffle':
             random.Random(derive(seed, 'schedule', rnd)).shuffle(pairs)
-        target_pairs = [(a, b) for a, b in pairs if a == target or b == target]
         snap = round_snapshots.get(str(rnd), {}) if round_snapshots else {}
         frozen_target_hist = tuple(target_hist) if timing == 'round' else target_hist
 
-        for a, b in target_pairs:
+        for a, b in pairs:
+            if target not in (a, b):
+                counts = match_error_counts.get(f'{rnd}:{a}:{b}')
+                if counts:
+                    for p, count in zip((a, b), counts):
+                        opp_errors[p]['background'] = opp_errors[p].get('background', 0) + count
+                continue
             opp = b if a == target else a
             raw_opp_hist = snap.get(str(opp), [])
             opp_rows = []
@@ -368,6 +391,11 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
             matches += 1
 
         if ref_id is not None:
+            ref_order = _reference_order((p for p in roster if p < 10000), seed, rnd, config['schedule'])
+            target_index = ref_order.index(target)
+            before = sum(match_error_counts.get(f'{rnd}:{p}:{ref_id}', (0, 0))[1] for p in ref_order[:target_index])
+            after = sum(match_error_counts.get(f'{rnd}:{p}:{ref_id}', (0, 0))[1] for p in ref_order[target_index + 1:])
+            ref_self_errors['background'] = ref_self_errors.get('background', 0) + before
             raw_ref = (ref_snapshots or {}).get(str(rnd), [])
             ref_view_hist = tuple((tuple(x), tuple(y)) for x, y in raw_ref)
             moves = {target: (), ref_id: ()}
@@ -402,6 +430,7 @@ def estimate_seed(target, players, call, seed, config, round_snapshots, *, ref_i
             ref_opp_score += score_ref
             ref_target_errors = match_errors[target]
             ref_self_errors = match_errors[ref_id]
+            ref_self_errors['background'] += after
 
     out = dict(score=target_score, errors=target_errors, calls=calls, matches=matches)
     if ref_id is not None:

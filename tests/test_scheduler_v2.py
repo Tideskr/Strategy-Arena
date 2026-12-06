@@ -202,6 +202,28 @@ class ControlAndWork(unittest.TestCase):
             self.assertEqual(tuple(db.execute('SELECT state,result FROM seeds WHERE day=?',(DAY,)).fetchone()),
                              (None,None))
 
+    def test_skipped_freeze_is_published_as_expired_after_48_hours(self):
+        self.store.freeze(PREVIOUS,self.cfg,self.rev,cutoff(PREVIOUS))
+        expiry=cutoff((date.fromisoformat(DAY)+timedelta(days=2)).isoformat())
+        with patch.dict('os.environ',{'ARENA_WORKER_ORIGIN':''}):
+            tick(self.store,True,expiry-1)
+        with self.store.tx(True) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM runs WHERE day=?',(DAY,)).fetchone())
+            db.execute('UPDATE runs SET published=1')
+
+        with patch.dict('os.environ',{'ARENA_WORKER_ORIGIN':'https://example.com','ARENA_PUBLISH_TOKEN':'test'}), \
+                patch('arena.scheduler.urllib.request.build_opener') as opener:
+            sent=opener.return_value.open
+            sent.return_value.__enter__.return_value.status=200
+            tick(self.store,True,expiry)
+            uploads=[json.loads(args[0].data) for args,_ in sent.call_args_list]
+            self.assertIn((DAY,'expired'),[(p['day'],p['status']) for p in uploads])
+        with self.store.tx() as db:
+            row=db.execute('SELECT * FROM runs WHERE day=?',(DAY,)).fetchone()
+            self.assertEqual((row['status'],row['published']),('expired',1))
+            self.assertEqual(json.loads(row['manifest']),{'day':DAY,'missed':True})
+            self.assertIsNone(db.execute('SELECT 1 FROM seeds WHERE day=?',(DAY,)).fetchone())
+
     def test_worker_enforces_minute_gate_and_pinned_revision(self):
         m=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
         with patch('arena.scheduler.evaluate') as ev:
@@ -234,9 +256,10 @@ class ControlAndWork(unittest.TestCase):
             self.assertEqual(publish_payload(m,row,cutoff(day,8))['status'],'empty')
 
     def test_compatible_revision_ignores_host_python_patch(self):
-        base=revision(True)
-        patched={**base,'host_python':'3.13.99'}
+        base=revision(True) | {'host_python':'3.12.12'}
+        patched={**base,'host_python':'3.12.99'}
         self.assertTrue(compatible_revision(base,patched))
+        self.assertFalse(compatible_revision(base,{**base,'host_python':'3.13.5'}))
         self.assertFalse(compatible_revision(base,{**base,'code':'0'*64}))
         self.assertFalse(compatible_revision(base,{**base,'sandbox_image':'sha256:'+'1'*64}))
         self.assertFalse(compatible_revision(base,{'new':'revision'}))
@@ -338,11 +361,35 @@ class ControlAndWork(unittest.TestCase):
         self.assertEqual([call.args[3] for call in submit.call_args_list],[0,1])
         self.assertTrue(executor.call_args.kwargs['initargs'][0].is_set())
 
-    def test_estimate_missing_reference_does_not_keep_queue_head(self):
+    def test_custom_reference_uses_frozen_copy_for_official_run_and_estimate(self):
         source=self.store.path.parent/'reference.py'
         source.write_bytes(EXAMPLES['tft'])
         cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[3],'reference':{'name':'test','path':str(source)}})
         manifest=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        source.write_bytes(EXAMPLES['alld'])
+        official=self.evaluate_published(manifest)
+        source.unlink()
+        self.store.request_estimate(1,cutoff(DAY,9))
+        estimate=run_estimate(self.store,DAY,1,True)
+        row=next(row for row in official['rows'] if row['group']==1)
+        self.assertEqual(estimate['ref_score'],row['ref_score'])
+        self.assertEqual(estimate['ref_score'],70)
+        self.store.cleanup(cutoff(DAY,10))
+        with self.store.tx() as db:
+            self.assertIsNotNone(db.execute('SELECT 1 FROM reference_sources').fetchone())
+        tomorrow=(date.fromisoformat(DAY)+timedelta(days=1)).isoformat()
+        self.store.cleanup(cutoff(tomorrow))
+        with self.store.tx() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM reference_sources').fetchone())
+
+    def test_estimate_missing_legacy_reference_does_not_keep_queue_head(self):
+        source=self.store.path.parent/'reference.py'
+        source.write_bytes(EXAMPLES['tft'])
+        cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[3],'reference':{'name':'test','path':str(source)}})
+        manifest=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        manifest['reference']['path']=str(source)
+        with self.store.tx(True) as db:
+            db.execute('UPDATE runs SET manifest=? WHERE day=?',(json.dumps(manifest),DAY))
         self.evaluate_published(manifest)
         self.store.request_estimate(1,cutoff(DAY,9))
         source.unlink()
@@ -423,21 +470,32 @@ class ControlAndWork(unittest.TestCase):
         with patch('arena.store.now',return_value=cutoff(DAY,23)+37*MINUTE):
             self.assertEqual(self.store.console(2)['estimate']['record']['status'],'failed')
 
-        # Mean-field mode (>10 players): verify round_snapshots stays out of runs.result & publish_payload.
+        # Large rosters use private seed snapshots for mean-field estimates.
         day2=(date.fromisoformat(DAY)+timedelta(days=1)).isoformat()
         for team in range(3,12):
             self.store.enroll(self.store.invite(team),cutoff(day2)-2)
             self.store.submit(team,EXAMPLES['tft' if team%2 else 'allc'],cutoff(day2)-1)
         m2=self.store.freeze(day2,config_of({'rounds':2,'seed_count':1,'fixed_seeds':[23]}),self.rev,cutoff(day2))
         self.evaluate_published(m2)
-        with self.store.tx() as db:
+        with self.store.tx(True) as db:
             run_row=db.execute('SELECT * FROM runs WHERE day=?',(day2,)).fetchone()
             self.assertNotIn('round_snapshots',json.loads(run_row['result']))
             pub=publish_payload(m2,run_row,cutoff(day2,8))
             self.assertNotIn('round_snapshots',pub)
             seed_obj=json.loads(db.execute('SELECT result FROM seeds WHERE day=? AND idx=0',(day2,)).fetchone()[0])
             self.assertIn('round_snapshots',seed_obj)
+            self.assertIn('match_error_counts',seed_obj)
+            self.assertNotIn('match_error_counts',json.loads(run_row['result']))
+            self.assertNotIn('match_error_counts',pub)
+            legacy=dict(seed_obj)
+            del legacy['match_error_counts']
+            legacy['errors']=seed_obj['errors'] | {'1':{'invalid':1}}
+            db.execute('UPDATE seeds SET result=? WHERE day=? AND idx=0',(json.dumps(legacy),day2))
         self.store.submit(3,EXAMPLES['alld'],cutoff(day2,9)-1)
+        with self.assertRaisesRegex(EstimateConflict,'缺少估榜所需快照'):
+            self.store.request_estimate(3,cutoff(day2,9))
+        with self.store.tx(True) as db:
+            db.execute('UPDATE seeds SET result=? WHERE day=? AND idx=0',(json.dumps(seed_obj),day2))
         q3=self.store.request_estimate(3,cutoff(day2,9))
         self.assertEqual(q3['record']['mode'],'mean_field')
         work(self.store,True,cutoff(day2,9)+1)
