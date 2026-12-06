@@ -69,7 +69,7 @@ class Guest:
         if not 0<len(src)<=MAX_SOURCE:
             raise Rejected('策略文件必须为 1–32768 字节')
         try:
-            self.code=src.decode('utf-8')
+            self.code=src.decode('utf-8-sig')
         except UnicodeError:
             raise Rejected('策略文件必须使用 UTF-8') from None
         if demo and not self._demo_source_allowed(src):
@@ -188,27 +188,31 @@ class Guest:
             return
         p=self.proc
         self.teardown_pending=True
-        removal_in_progress=False
+        wait_for_removal=False
         if not self.demo:
+            client_running=p.poll() is None
             # A lost daemon or failed removal is not proof that this slot is free.
             # Keep the process reference and refuse reuse; callers may retry cleanup.
             try:
                 rm=subprocess.run(['docker','rm','-f',self.name],capture_output=True,timeout=10,check=False)
             except (OSError,subprocess.TimeoutExpired):
                 raise SandboxUnavailable('could not confirm guest teardown',phase='cleanup',guest_name=self.name) from None
-            if rm.returncode and b'No such container:' not in rm.stderr:
+            if rm.returncode:
                 conflict=f'removal of container {self.name} is already in progress'.encode()
-                if conflict not in rm.stderr:
+                if b'No such container:' in rm.stderr:
+                    # An attached client can still be waiting for Docker to create the container.
+                    wait_for_removal=client_running
+                elif conflict in rm.stderr:
+                    wait_for_removal=True
+                else:
                     raise SandboxUnavailable('could not confirm guest teardown',phase='cleanup',guest_name=self.name)
-                removal_in_progress=True
         try:
-            # On a removal conflict, let the attached docker run --rm finish waiting for Docker.
-            if not removal_in_progress and p.poll() is None:
+            if not wait_for_removal and p.poll() is None:
                 p.kill()
             p.wait(timeout=10)
         except (OSError,subprocess.TimeoutExpired):
             raise SandboxUnavailable('could not reap guest client',phase='cleanup',guest_name=self.name) from None
-        if removal_in_progress:
+        if wait_for_removal:
             try:
                 remaining=subprocess.run(['docker','ps','-aq','--filter',f'name=^/{self.name}$'],
                                          capture_output=True,timeout=10,check=True)
@@ -263,9 +267,8 @@ def preflight(demo):
 def validate(source,demo):
     if not demo:
         verify_runtime()
-    from .engine import MASK
-    sample_a=(('c',)*25,('b',)*25)+((MASK,)*18)
-    sample_b=(('b',)*25,('c',)*25)+((MASK,)*18)
+    from .engine import DEFAULT, MASK, _visible
+    sample_a,sample_b=_visible([(('c',)*25,('b',)*25), (('b',)*25,('c',)*25)],42,DEFAULT['mask'])
     g=Guest(source,demo)
     try:
         g.open()

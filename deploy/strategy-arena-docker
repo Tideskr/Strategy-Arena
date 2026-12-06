@@ -20,10 +20,16 @@ def denied():
 
 
 def pinned_image():
+    image = ''
     for line in (RELEASE / 'release.env').read_text().splitlines():
-        if line.startswith('ARENA_SANDBOX_IMAGE='):
-            return line.split('=', 1)[1]
-    denied()
+        key, separator, value = line.partition('=')
+        if separator and key.strip() == 'ARENA_SANDBOX_IMAGE':
+            image = value.strip()
+            if len(image) >= 2 and image[0] in "'\"" and image[-1] == image[0]:
+                image = image[1:-1]
+    if not re.fullmatch(r'(?:[a-zA-Z0-9./:_-]+@)?sha256:[a-f0-9]{64}', image):
+        denied()
+    return image
 
 
 def remove_guest(name):

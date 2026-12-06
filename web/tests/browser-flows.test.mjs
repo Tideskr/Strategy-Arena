@@ -126,6 +126,22 @@ test('upload keeps the accepted result and a newer draft after a failed refresh'
   assert.equal($('submit-strategy-btn').disabled, false);
 });
 
+test('an unreadable upload clears the pending preview and allows a new selection', async () => {
+  const { $ } = consolePage(async () => response(profile(6)));
+  await login($,'team-test-token');
+  const file = { name: 'unreadable.py', size: 100, async arrayBuffer() { throw new Error('unreadable'); } };
+  $('file-input').emit('change', { target: { files: [file] } });
+  await tick();
+  assert.match($('check-utf8').textContent,/无法读取/);
+  assert.equal($('check-sha256').textContent,'—');
+  assert.equal($('submit-strategy-btn').disabled,true);
+  const valid = new TextEncoder().encode('def strategy(*args): return "c"');
+  $('file-input').emit('change', { target: { files: [{ name: 'valid.py', size: valid.length, async arrayBuffer() { return valid.buffer; } }] } });
+  await tick();
+  assert.match($('check-utf8').textContent,/合法/);
+  assert.equal($('submit-strategy-btn').disabled,false);
+});
+
 test('a previous account’s delayed profile cannot replace the new account', async () => {
   let completeOld;
   let oldRequests = 0;
@@ -187,6 +203,9 @@ test('a pending archive request is kept and its failed target is retried', async
   intervals.get(60_000)();
   failArchive(response({ error: 'temporary' }, 503));
   await choosing;
+  assert.equal($('day-select').value, archive);
+  assert.equal($('board-subtitle').textContent, archive);
+  assert.equal($('next-day').disabled, false);
   await $('state-retry').emit('click');
   assert.deepEqual(calls, ['/api/league', '/api/league?day=' + archive, '/api/league?day=' + archive]);
   assert.equal($('day-select').value, archive);

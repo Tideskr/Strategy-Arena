@@ -98,15 +98,15 @@ class Store:
             raise
         finally:
             db.close()
-    def invite(self,team,*,actor=None,reissue=None):
+    def invite(self,team,*,actor=None,reissue=None,revoke=False):
         if not 1<=team<=9999:
             raise ValueError('invalid team number')
-        return self._issue_invites((team,),actor,reissue)[0]['invite']
+        return self._issue_invites((team,),actor,reissue,revoke)[0]['invite']
     def invite_batch(self,first,count,*,actor):
         if not 1<=count<=TEAM_LIMIT or not 1<=first<=first+count-1<=9999:
             raise ValueError(f'组号须在 1–9999 之间，每批可签发 1–{TEAM_LIMIT} 组')
         return self._issue_invites(range(first,first+count),actor,reissue=False)
-    def _issue_invites(self,teams,actor,reissue):
+    def _issue_invites(self,teams,actor,reissue,revoke=False):
         with self.tx(True) as db:
             existing={}
             for team in teams:
@@ -127,20 +127,23 @@ class Store:
                 raw=secrets.token_urlsafe(32)
                 db.execute('INSERT INTO teams(id,invite) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET invite=excluded.invite',
                            (team,digest(raw.encode())))
+                if revoke:
+                    db.execute('UPDATE teams SET token=NULL WHERE id=?',(team,))
                 if actor is not None:
                     db.execute('INSERT INTO admin_invites(at,actor,team,action) VALUES(?,?,?,?)',
-                               (at,actor,team,'reissue' if exists else 'issue'))
+                               (at,actor,team,'revoke' if revoke else 'reissue' if exists else 'issue'))
                 issued.append(dict(group=team,invite=raw))
         return issued
     def enroll(self,raw,at=None):
         with self.tx(True) as db:
-            row=db.execute('SELECT id,token FROM teams WHERE invite=?',(digest(raw.encode()),)).fetchone()
+            row=db.execute('SELECT id FROM teams WHERE invite=?',(digest(raw.encode()),)).fetchone()
             if row is None:
                 raise PermissionError()
             token=secrets.token_urlsafe(32)
             db.execute('UPDATE teams SET token=?,invite=NULL WHERE id=?',(digest(token.encode()),row['id']))
-            if not row['token']:
-                db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,1)',(row['id'],now() if at is None else at))
+            db.execute('''INSERT INTO membership(team,at,active) SELECT ?,?,1
+                WHERE NOT EXISTS (SELECT 1 FROM membership WHERE team=?)''',
+                       (row['id'],now() if at is None else at,row['id']))
             return dict(group=row['id'],token=token)
     def authenticate(self,raw):
         with self.tx() as db:
@@ -148,45 +151,49 @@ class Store:
             if r is None:
                 raise PermissionError()
             return r['id']
-    def rename(self,team,raw):
+    def rename(self,team,raw,*,token=None):
         name=raw.strip(' ')
         if (not re.fullmatch(r'[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff ·_-]{1,12}',name)
                 or not re.search(r'[A-Za-z0-9\u3400-\u4dbf\u4e00-\u9fff]',name)):
             raise ValueError('组名须为 1–12 个字符，包含汉字、英文字母或数字，可使用空格及 · _ -')
         with self.tx(True) as db:
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             db.execute('INSERT INTO team_names(team,at,name) VALUES(?,?,?)',(team,now(),name))
         return name
-    def member(self,team,active,at=None):
+    def member(self,team,active,at=None,*,token=None):
         with self.tx(True) as db:
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,?)',(team,now() if at is None else at,int(active)))
-    def assert_live(self,db,team):
+    def assert_live(self,db,team,token=None):
+        if token is not None:
+            if db.execute('SELECT 1 FROM teams WHERE id=? AND token=?',(team,digest(token.encode()))).fetchone():
+                return
+            raise PermissionError()
         if db.execute('SELECT 1 FROM retired WHERE team=?',(team,)).fetchone():
             raise PermissionError()
-    def submit(self,team,code,at=None):
+    def submit(self,team,code,at=None,*,token=None):
         h=digest(code)
         with self.tx(True) as db:
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             ts=now() if at is None else at
             r=db.execute('INSERT INTO versions(team,hash,code,created) VALUES(?,?,?,?)',(team,h,code,ts))
             db.execute('INSERT INTO selected(team,version,at) VALUES(?,?,?)',(team,r.lastrowid,ts))
             db.execute("INSERT INTO events(team,at,status) VALUES(?,?,'validated')",(team,ts))
             seq=db.execute('SELECT COUNT(*) FROM versions WHERE team=? AND id<=?',(team,r.lastrowid)).fetchone()[0]
             return dict(id=r.lastrowid,seq=seq,sha256=h)
-    def reject(self,team):
+    def reject(self,team,*,token=None):
         with self.tx(True) as db:
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             db.execute("INSERT INTO events(team,at,status) VALUES(?,?,'rejected')",(team,now()))
-    def restore(self,team,vid,at=None):
+    def restore(self,team,vid,at=None,*,token=None):
         with self.tx(True) as db:
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             if not db.execute('SELECT id FROM versions WHERE id=? AND team=? AND code IS NOT NULL',(vid,team)).fetchone():
                 raise LookupError()
             db.execute('INSERT INTO selected(team,version,at) VALUES(?,?,?)',(team,vid,now() if at is None else at))
-    def retire(self,team,at=None):
+    def retire(self,team,at=None,*,token=None):
         with self.tx(True) as db:
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             ts=now() if at is None else at
             db.execute('INSERT INTO retired VALUES(?,?)',(team,ts))
             db.execute('INSERT INTO membership(team,at,active) VALUES(?,?,0)',(team,ts))
@@ -244,10 +251,10 @@ class Store:
                         reason='今日场次未记录分轮快照，明日 08:00 后可用'
         info=dict(day=today,available=available,reason=reason,mode=mode,window='08:00–23:30',record=record)
         return info,current_id,mode
-    def request_estimate(self,team,at=None,*,expected_version=None):
+    def request_estimate(self,team,at=None,*,expected_version=None,token=None):
         with self.tx(True) as db:
             ts=now() if at is None else at
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             info,version_id,mode=self._estimate_state(db,team,ts)
             if expected_version is not None and expected_version!=version_id:
                 raise EstimateConflict('下次冻结版本已更改，请刷新后重新确认估榜版本')
@@ -263,11 +270,11 @@ class Store:
             """,(info['day'],team,version_id,mode,ts))
             updated,_,_=self._estimate_state(db,team,ts)
             return updated
-    def console(self,team):
+    def console(self,team,*,token=None):
         ts=now()
         with self.tx() as db:
             db.execute('BEGIN')
-            self.assert_live(db,team)
+            self.assert_live(db,team,token)
             name=db.execute('SELECT name FROM team_names WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             active=db.execute('SELECT active FROM membership WHERE team=? ORDER BY at DESC,seq DESC LIMIT 1',(team,)).fetchone()
             current=db.execute("""SELECT s.version,v.hash FROM selected s JOIN versions v ON v.id=s.version
@@ -350,7 +357,7 @@ class Store:
             return m
     def set_config(self, config):
         with self.tx(True) as db:
-            db.execute('INSERT INTO settings VALUES(?,?)',(now(),dump(config)))
+            db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(now(),dump(config)))
     def admin_overview(self):
         from .engine import DEFAULT
         today=day_at(now())
@@ -398,8 +405,9 @@ class Store:
             current=rule_view(current if current is not None else settings(today))
             next_rules=rule_view(settings(tomorrow))
             audit=[dict(row) for row in db.execute('SELECT at,actor,team,action FROM admin_invites ORDER BY seq DESC LIMIT 8')]
+            retired=[row[0] for row in db.execute('SELECT team FROM retired ORDER BY team')]
         return dict(teams=teams,capacity=TEAM_LIMIT,remaining=TEAM_LIMIT-len(teams),
-                    runs=runs,today=today,next_day=tomorrow,rules=current,next_rules=next_rules,audit=audit)
+                    runs=runs,today=today,next_day=tomorrow,rules=current,next_rules=next_rules,audit=audit,retired=retired)
     def cleanup(self, at=None):
         at=now() if at is None else at
         seven, thirty = at-7*86400*10**6,at-30*86400*10**6

@@ -1,8 +1,10 @@
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from datetime import date, timedelta
 import fcntl
+from itertools import islice
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import platform
@@ -28,10 +30,20 @@ def eval_scope(path):
     return digest(os.fsencode(Path(path).resolve()))[:24]
 
 REF_ID = 20000
+_seed_stop = None
 
-def seed_job(path, m, idx, demo, deadline):
+def _init_seed_worker(stop):
+    global _seed_stop
+    _seed_stop=stop
+
+def _check_seed_lease(deadline):
+    if _seed_stop is not None and _seed_stop.is_set():
+        raise TimeoutError('another seed failed')
     if deadline is not None and now()>=deadline:
         raise TimeoutError('lease window ended')
+
+def seed_job(path, m, idx, demo, deadline):
+    _check_seed_lease(deadline)
     store=Store(path)
     ref=m.get('reference')
     with store.tx() as db:
@@ -68,8 +80,7 @@ def seed_job(path, m, idx, demo, deadline):
             if cur.rowcount != 1:
                 raise TimeoutError('run no longer active')
     def call(i,a,seed):
-        if deadline is not None and now()>=deadline:
-            raise TimeoutError('lease window ended')
+        _check_seed_lease(deadline)
         return pool.call(i,a,seed)
     try:
         result=run(guests,call,m['seeds'][idx],m['config'],state,
@@ -102,15 +113,27 @@ def evaluate(store,m,demo,parallel,deadline=None):
     if parallel==1:
         results=[seed_job(*a) for a in args]
     else:
-        pool=ProcessPoolExecutor(max_workers=parallel)
-        try:
-            futures=[pool.submit(seed_job,*a) for a in args]
-            results=[f.result() for f in futures]
-        except BaseException:
-            pool.shutdown(wait=True,cancel_futures=True)
-            raise
-        else:
-            pool.shutdown(wait=True)
+        context=multiprocessing.get_context()
+        stop=context.Event()
+        remaining=iter(enumerate(args))
+        results=[None]*len(args)
+        with ProcessPoolExecutor(max_workers=parallel,mp_context=context,
+                                 initializer=_init_seed_worker,initargs=(stop,)) as pool:
+            pending={}
+            try:
+                for idx,arg in islice(remaining,parallel):
+                    pending[pool.submit(seed_job,*arg)]=idx
+                while pending:
+                    finished,_=wait(pending,return_when=FIRST_COMPLETED)
+                    for future in finished:
+                        results[pending.pop(future)]=future.result()
+                    for idx,arg in islice(remaining,len(finished)):
+                        pending[pool.submit(seed_job,*arg)]=idx
+            except BaseException:
+                stop.set()
+                for future in pending:
+                    future.cancel()
+                raise
     agg=sum if m['config']['aggregation']=='sum' else max
     # Aggregate only after all seeds have finished. No per-seed values go to the public service.
     scores={i:agg([r['scores'].get(str(i),r['scores'].get(i)) for r in results]) for i in students}
@@ -183,13 +206,6 @@ def run_estimate(store, day, team, demo, deadline=None):
                 return None
             sources[pid]=src
         ref=manifest.get('reference')
-        ref_src=None
-        if ref:
-            ref_src=Path(ref['path']).read_bytes() if ref.get('path') else EXAMPLES[ref['example']]
-            if digest(ref_src)!=ref['sha256']:
-                db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
-                           (now(),'强基准源码校验失败，暂无法估榜',day,team))
-                return None
         roster_ids=sorted(sources)
         mode='exact' if len(roster_ids)<=ESTIMATE_EXACT_LIMIT else 'mean_field'
         seed_snaps=[]
@@ -209,25 +225,33 @@ def run_estimate(store, day, team, demo, deadline=None):
         db.execute("UPDATE estimates SET status='running',mode=?,error=NULL WHERE day=? AND team=?",(mode,day,team))
 
     try:
+        if ref:
+            try:
+                ref_src=Path(ref['path']).read_bytes() if ref.get('path') else EXAMPLES[ref['example']]
+            except OSError:
+                ref_src=None
+            if ref_src is None or digest(ref_src)!=ref['sha256']:
+                with store.tx(True) as db:
+                    db.execute("UPDATE estimates SET status='failed',finished=?,error=? WHERE day=? AND team=?",
+                               (now(),'强基准源码不可读或校验失败，暂无法估榜',day,team))
+                return None
+            sources[REF_ID]=ref_src
         if not demo:
             verify_evaluator_clear(eval_scope(store.path))
         preflight(demo)
         scope=None if demo else eval_scope(store.path)
-        guests={pid: Guest(src,demo,scope=scope) for pid,src in sources.items()}
-        if ref_src is not None:
-            guests[REF_ID]=Guest(ref_src,demo,scope=scope)
         live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,64)
-        pool=GuestPool(guests,live)
         def call(i,a,seed):
             if deadline is not None and now()>=deadline:
                 raise TimeoutError('estimate lease ended')
             return pool.call(i,a,seed)
         seed_scores, seed_errors, seed_ref, seed_ref_opp = [], [], [], []
         exact_scores = []
-        try:
-            for idx,seed in enumerate(manifest['seeds']):
-                if deadline is not None and now()>=deadline:
-                    raise TimeoutError('estimate lease ended')
+        for idx,seed in enumerate(manifest['seeds']):
+            if deadline is not None and now()>=deadline:
+                raise TimeoutError('estimate lease ended')
+            guests={pid: Guest(src,demo,scope=scope) for pid,src in sources.items()}
+            with GuestPool(guests,live) as pool:
                 if mode=='exact':
                     res=run(guests,call,seed,manifest['config'],ref_id=REF_ID if ref else None)
                     exact_scores.append(res['scores'])
@@ -245,8 +269,6 @@ def run_estimate(store, day, team, demo, deadline=None):
                     if ref:
                         seed_ref.append(res['ref_score'])
                         seed_ref_opp.append(res['ref_opp_score'])
-        finally:
-            pool.close()
 
         cfg=manifest['config']
         n_seeds=len(manifest['seeds'])
@@ -300,6 +322,8 @@ def run_estimate(store, day, team, demo, deadline=None):
             db.execute("""UPDATE estimates SET status='failed',finished=?,error=?
                 WHERE day=? AND team=? AND status='running'""",
                 (now(),f'估榜执行中断（{type(exc).__name__}），未消耗今日名额，可稍后重试',day,team))
+        if isinstance(exc,SandboxUnavailable):
+            raise
         return None
 
 def publish_payload(m,r,at):
@@ -378,7 +402,7 @@ def tick(store,demo,at=None):
         # A failure freezing today must not block a previously ready release.
         print(f'daily freeze failed ({type(exc).__name__}); will retry',file=sys.stderr)
     with store.tx(True) as db:
-        first_kept=(date.fromisoformat(day)-timedelta(days=2)).isoformat()
+        first_kept=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
         db.execute("UPDATE runs SET status='expired',result=NULL WHERE day<? AND status IN ('frozen','running')",
                    (first_kept,))
         db.execute("""UPDATE seeds SET state=NULL,result=NULL WHERE day IN
@@ -409,7 +433,7 @@ def work(store,demo,at=None):
     day=day_at(ts)
     release=revision(demo)
     parallel=_int_setting('ARENA_PARALLEL',1,1,5)
-    first_kept=(date.fromisoformat(day)-timedelta(days=2)).isoformat()
+    first_kept=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
     next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
     official_query="""SELECT day,manifest FROM runs WHERE day BETWEEN ? AND ?
         AND status IN ('frozen','running') ORDER BY day DESC"""
@@ -434,10 +458,13 @@ def work(store,demo,at=None):
         manifest=runnable_manifest(row,current,report_mismatch=True)
         if manifest is None:
             continue
-        # Old runs get bounded slices and can never carry past midnight.
+        # Old runs can use the remaining day once today's official work has finished.
         lease=cutoff(next_day)
         if candidate!=day:
-            lease=min(lease,current+60_000_000)
+            with store.tx() as db:
+                today=db.execute('SELECT status FROM runs WHERE day=?',(day,)).fetchone()
+            if not today or today['status'] in ('frozen','running'):
+                lease=min(lease,current+60_000_000)
         if current>=lease:
             break
         attempted_official=True
@@ -471,12 +498,16 @@ def work(store,demo,at=None):
         if not nxt:
             break
         est_lease=min(cutoff(day,23)+45*60_000_000, current+10*60_000_000)
-        run_estimate(store,day,nxt['team'],demo,est_lease if at is None else None)
+        try:
+            run_estimate(store,day,nxt['team'],demo,est_lease if at is None else None)
+        except SandboxUnavailable:
+            break
 
 def _run_locked(store, action, demo):
     # Separate roles on the same database. A stuck evaluator cannot keep the
     # control loop from freezing the next date or publishing any ready day.
-    with open(str(store.path)+'.'+action+'.lock','a') as lock:
+    lock_path=str(store.path)+'.'+action+'.lock'
+    with os.fdopen(os.open(lock_path,os.O_WRONLY|os.O_CREAT,0o600),'w') as lock:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
@@ -495,7 +526,7 @@ def main():
     cfg=sub.add_parser('configure')
     cfg.add_argument('json_file')
     opt=p.parse_args()
-    os.umask(0o077)
+    os.umask(0o007 if os.environ.get('ARENA_DB_GROUP') else 0o077)
     store=Store(opt.db)
     if opt.cmd=='invite':
         print(store.invite(opt.group))

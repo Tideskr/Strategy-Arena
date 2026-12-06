@@ -80,11 +80,16 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 2. **启用 systemd 服务与反向代理**：
    - 安装 [deploy/](../deploy/) 下的 systemd 单元并核对 Python 路径：启动 `strategy-arena-api.service`，启用 `strategy-arena-tick.timer`（每分钟第 0 秒执行冻结与发布同步）和 `strategy-arena-worker.timer`（第 15 秒独立执行/恢复评测）。
    - 参照 [deploy/nginx.example.conf](../deploy/nginx.example.conf) 配置可信 TLS 网关、36 KiB 请求体上限、速率/并发限制与缓冲，确保日志不记录 `Authorization` 头、请求体或源码内容。
+   - 对 Cloudflare 代理直连源站的虚拟主机，安装并启用 [deploy/nginx.cloudflare-real-ip.conf](../deploy/nginx.cloudflare-real-ip.conf)，使 Nginx 限流和传给 API 的 `X-Real-IP` 使用 `CF-Connecting-IP`。部署时核对 IPv4 和 IPv6 网段，随 [Cloudflare 官方列表](https://www.cloudflare.com/ips/) 更新，只信任这些回源地址提供的头。Nginx 需包含 [realip 模块](https://nginx.org/en/docs/http/ngx_http_realip_module.html)。
    - `arena.skr.moe` 的网关将 `/submit` 重定向到 `/submit/`，并将 `/submit/` 下的请求去掉该前缀后转发至回环地址 `127.0.0.1:8788`。CLI 可直接使用 `https://arena.skr.moe/submit`。
+   - 控制台使用 `ARENA_WORKER_ORIGIN` 链接到公开总榜与参赛指南。管理后台和提交控制台分属不同域名时，为 API 设置 `ARENA_CONSOLE_URL`，值为托管方用来分发邀请的完整控制台 URL。参赛者通过独立渠道核对该地址。
 3. **日常运维与检查点恢复**：
    - 发放邀请：`python -m arena.scheduler invite <group>`；查询进度：`python -m arena.scheduler status`；配置未来联赛参数：`python -m arena.scheduler configure deploy/league.example.json`。
    - [管理员后台](https://arena.skr.moe/admin/) 可签发和重新签发邀请、查看小组与评测进度，以及对照今日与下次冻结的赛制。批量签发使用起始组号和数量，一次为连续的新组号签发。待激活邀请码和已激活的小组访问令牌各为对应小组保留一个名额。邀请码只在签发结果中显示，签发记录保存时间、操作者和组号。
+   - 若访问令牌泄露，补发时勾选「同时立即吊销旧令牌」。该操作会保留小组的参赛开关和留存版本。常规补发在新邀请码激活时替换令牌。
    - 默认检查点间隔 `ARENA_CHECKPOINT_MATCHES=16`（可调 `1–128`）；强杀恢复最多重放 15 场已完成对局加 1 场进行中对局，不重打已记账种子。
+   - 未完成的冻结场次需要清单中记录的代码摘要、发布标识和镜像。升级托管服务前先确认没有待恢复的正式场次；恢复旧场次时使用它固定的发布和镜像。
+   - 用 `deploy/backup-sqlite.py --db <私库路径> --out <备份目录>` 运行在线备份。使用能读取数据库并在私库目录创建 WAL/SHM 的托管账号，确保数据库空闲且辅助文件不存在时也能备份。备份文件权限为 `0600`；SQLite 源连接使用 [只读 WAL 模式](https://www.sqlite.org/wal.html#read_only_databases)。
 4. **保守容量基线**：
    - 建议先以 `ARENA_PARALLEL=1`、`ARENA_MAX_LIVE_GUESTS=52` 启动；需降载时**优先降低并行种子数，再考虑降低来宾缓存上限**（洗牌赛程下过低的缓存上限会剧增冷启动次数）。详见 [docs/performance.md](performance.md)。
 5. **孤儿容器处置**：
@@ -96,7 +101,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 
 - 在 Cloudflare 为 `arena.skr.moe/admin*` 添加不绑定 Worker 的路由，并为 `/admin` 路径启用严格源站 TLS 校验。将 Cloudflare Access 应用限定到 `arena.skr.moe/admin/access`，允许托管方账号登录。
 - 在可信主机的 API 运行环境安装 `deploy/admin-requirements.txt`，为 API 服务设置 `ARENA_ADMIN_ISSUER`、`ARENA_ADMIN_AUDIENCE`、`ARENA_ADMIN_EMAIL`、`ARENA_ADMIN_ORIGIN` 和 `ARENA_ADMIN_PASSWORD_USER`。应用收到 Cloudflare Access 令牌后核验签名、签发方、受众、有效期和管理员邮箱。
-- 在 Arena 的 TLS 虚拟主机中包含 [deploy/nginx.admin.conf](../deploy/nginx.admin.conf)，将密码以 bcrypt 哈希保存到仅 Nginx 服务可读的 `/etc/nginx/arena-admin.htpasswd`。密码入口通过 Nginx 校验后才向回环 API 写入管理员身份头。保留配置中的 `/submit/admin` 拦截，并保持 API 仅监听回环地址。
+- 在 Arena 的 TLS 虚拟主机中包含 [deploy/nginx.admin.conf](../deploy/nginx.admin.conf)。若基于独立域名示例部署，用该片段替换示例里的两条 `/admin` 拦截，沿用示例的 `http` 级限流区。将密码以 bcrypt 哈希保存到仅 Nginx 服务可读的 `/etc/nginx/arena-admin.htpasswd`。密码入口通过 Nginx 校验后才向回环 API 写入管理员身份头。保留配置中的 `/submit/admin` 拦截，并保持 API 仅监听回环地址。
 
 ## 4. 上线前生产自检与闸门
 
@@ -104,7 +109,7 @@ docker image inspect --format '{{.Id}}' strategy-arena-guest
 
 ```sh
 cd /opt/strategy-arena
-image=$(sed -n 's/^ARENA_SANDBOX_IMAGE=//p' release.env)
+image=$(python3.12 -c "import runpy; print(runpy.run_path('deploy/strategy-arena-docker')['pinned_image']())")
 runuser -u arena -- env PATH="$PWD/deploy/sandbox-bin:/usr/bin:/bin" \
   ARENA_SANDBOX_IMAGE="$image" python3.12 -m arena.sandbox_check
 # 追加 --json 可输出结构化 code、stage、message、exit_code

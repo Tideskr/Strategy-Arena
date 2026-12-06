@@ -35,7 +35,7 @@ class AdminTests(unittest.TestCase):
         self.email = 'trustee@example.org'
         self.origin = 'https://arena.example.org'
         self.user = 'arena-admin'
-        self.admin = AdminAccess(self.issuer, self.audience, self.email, self.origin, self.user)
+        self.admin = AdminAccess(self.issuer, self.audience, self.email, self.origin+'/', self.user)
         key = patch.object(self.admin.keys, 'get_signing_key_from_jwt', return_value=self.jwk)
         key.start()
         self.addCleanup(key.stop)
@@ -69,7 +69,11 @@ class AdminTests(unittest.TestCase):
                 return response.code, response.read()
 
     def test_workspace_requires_either_verified_access_or_password_gateway(self):
-        self.assertIn('选择登录方式'.encode(), self.request('/admin/')[1])
+        landing = self.request('/admin')[1]
+        self.assertIn('选择登录方式'.encode(), landing)
+        self.assertIn(b'href="/admin/console.css"', landing)
+        self.assertEqual(self.request('/admin/console.css')[0], 200)
+        self.assertEqual(self.request('/admin/favicon.svg')[0], 200)
         overview = '/admin/workspace/api/overview'
         self.assertEqual(self.request(overview)[0], 401)
         self.assertEqual(self.request(overview, **{'X-Arena-Admin-User': 'wrong'})[0], 401)
@@ -82,6 +86,20 @@ class AdminTests(unittest.TestCase):
             self.assertEqual(self.request(overview, **{'Cf-Access-Jwt-Assertion': token})[0], 401)
         self.assertEqual(self.request(overview, **{'Cf-Access-Jwt-Assertion': self.token()})[0], 200)
         self.assertEqual(self.request(overview, **{'X-Arena-Admin-User': self.user})[0], 200)
+
+    def test_reissue_can_immediately_revoke_a_paused_teams_token(self):
+        token = self.store.enroll(self.store.invite(17))['token']
+        self.store.member(17, False)
+        payload = {'group':17, 'reissue':True, 'revoke':True}
+        headers = {'Origin':self.origin, 'X-Arena-Admin-User':self.user}
+        status, body = self.request('/admin/workspace/api/invite',payload,**headers)
+        self.assertEqual(status,201)
+        self.assertEqual(self.request('/api/me',Authorization='Bearer '+token)[0],401)
+        new_token = self.store.enroll(json.loads(body)['invite'])['token']
+        with self.assertRaises(PermissionError):
+            self.store.submit(17, EXAMPLES['allc'], token=token)
+        self.assertFalse(self.store.console(17,token=new_token)['active'])
+        self.assertEqual(self.store.admin_overview()['audit'][0]['action'],'revoke')
 
     def test_invite_requires_same_origin_and_audits_issue_and_reissue(self):
         url = '/admin/workspace/api/invite'

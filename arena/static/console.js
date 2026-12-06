@@ -146,6 +146,7 @@ function formatDuration(ms) {
   return [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
+let profileWindow;
 function updateClocks() {
   const now = Date.now() + session.clockOffsetMs;
   const nextFreeze = Math.floor((now + OFFSET_MS) / DAY_MS) * DAY_MS - OFFSET_MS + DAY_MS;
@@ -155,6 +156,15 @@ function updateClocks() {
   $('pipe-countdown').textContent = countdown;
   $('auth-beijing-clock').textContent = clock;
   $('ws-beijing-clock').textContent = clock;
+  const elapsed = now - (nextFreeze - DAY_MS);
+  // The host's once-a-minute tick may still be saving the freeze or publication at the boundary.
+  const boundary = [0, 60_000, 8 * 3600_000, 8 * 3600_000 + 60_000, (23 * 60 + 30) * 60_000]
+    .findLast((time) => elapsed >= time);
+  const currentWindow = nextFreeze - DAY_MS + boundary;
+  if (profileWindow !== undefined && profileWindow !== currentWindow && session.profile) {
+    guarded(() => refreshProfile({ silent: true })).catch(() => {});
+  }
+  profileWindow = currentWindow;
 }
 
 /* ---------- API ---------- */
@@ -280,7 +290,7 @@ function signOut(notice = '已退出登录，访问令牌已从页面内存清�
   session.submitting = false;
   session.estimateSubmitting = false;
   session.issuedPending = false;
-  for (const id of ['login-submit', 'enroll-submit', 'retry-issued-profile', 'refresh-me-btn', 'team-name-save', 'toggle-membership-btn', 'run-estimate-btn', 'submit-strategy-btn']) {
+  for (const id of ['login-submit', 'enroll-submit', 'retry-issued-profile', 'refresh-me-btn', 'team-name-save', 'toggle-membership-btn', 'run-estimate-btn', 'submit-strategy-btn', 'confirm-delete-btn']) {
     setBusy($(id), false);
   }
   $('submit-strategy-btn').textContent = '验证并提交';
@@ -840,7 +850,19 @@ async function inspectSelectedFile(file) {
   }
 
   shaEl.textContent = '计算中…';
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    if (session.selectedFile !== file) return;
+    utf8El.textContent = '✕ 无法读取';
+    utf8El.className = 'check-bad';
+    shaEl.textContent = '—';
+    session.selectedHint = '无法读取文件，请重新选择一个 .py 文件';
+    $('code-preview-text').textContent = session.selectedHint;
+    syncSubmitControls();
+    return;
+  }
   if (session.selectedFile !== file) return;
   session.selectedBytes = bytes;
 
@@ -1268,6 +1290,10 @@ function bindEvents() {
   dropzone.addEventListener('drop', (e) => {
     e.preventDefault();
     dropzone.classList.remove('is-dragover');
+    if (e.dataTransfer?.items?.[0]?.webkitGetAsEntry?.()?.isDirectory) {
+      toast('请选择单个 .py 文件', 'error');
+      return;
+    }
     const file = e.dataTransfer?.files?.[0];
     if (file) inspectSelectedFile(file);
   });

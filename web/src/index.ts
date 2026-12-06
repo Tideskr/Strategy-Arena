@@ -149,7 +149,8 @@ export async function verifySigned(value:unknown,at:number,pinned?:string):Promi
     if(sig.length!==64) return null;
     let verified=false;
     for(const candidate of pinned.split(',').map(s=>s.trim()).filter(Boolean).slice(0,8)){
-      const der=unb64url(candidate,44);
+      let der:Uint8Array<ArrayBuffer>;
+      try { der=unb64url(candidate,44); } catch { continue; }
       if(der.length!==44||toHex(der.slice(0,12))!=='302a300506032b6570032100')continue;
       const fingerprint=toHex(new Uint8Array(await crypto.subtle.digest('SHA-256',der)));
       if(fingerprint!==value.key_id)continue;
@@ -216,7 +217,7 @@ export default {
       const r=await env.ASSETS.fetch(req);
       const headers=new Headers(r.headers);
       for(const [k,v] of Object.entries(pageHeaders)) headers.set(k,v);
-      headers.set('cache-control',r.ok&&isStaticAsset(u.pathname)?'public, max-age=300, must-revalidate':'no-cache');
+      headers.set('cache-control',(r.ok||r.status===304)&&isStaticAsset(u.pathname)?'public, max-age=300, must-revalidate':'no-cache');
       return new Response(r.body,{status:r.status,headers});
     }
     if (u.pathname==='/api/import'&&req.method==='POST') {

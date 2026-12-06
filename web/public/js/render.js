@@ -170,7 +170,7 @@ function barNode(score, min, max, isLead) {
   const hi = Math.max(0, max);
   const span = hi - lo || 1;
   const zero = (0 - lo) / span;
-  const width = Math.max(score === 0 ? 0 : 0.012, Math.abs(score) / span);
+  const width = Math.min(score > 0 ? 1 - zero : zero, Math.max(0.012, Math.abs(score) / span));
   const fill = score === 0 ? null : h('span', {
     className: `bar-fill ${score > 0 ? 'is-pos' : 'is-neg'}${isLead ? ' is-lead' : ''}`,
     style: { '--w': width.toFixed(4) },
@@ -211,7 +211,7 @@ export function renderStandings({ rows, gamesPerGroup, refGames, sortKey, sortDi
     let cmp = 0;
     if (sortKey === 'rank') cmp = a.rank - b.rank || a.group - b.group;
     else if (sortKey === 'group') cmp = a.group - b.group;
-    else if (sortKey === 'score' || sortKey === 'avg') cmp = a.score - b.score || a.group - b.group;
+    else if (sortKey === 'score' || sortKey === 'avg') return (a.score - b.score) * dir || a.group - b.group;
     return cmp * dir;
   });
 

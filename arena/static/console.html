@@ -6,21 +6,21 @@
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
   <title>小组控制台 · Strategy Arena</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./console.css">
   <script type="module" data-cfasync="false" src="./console.js"></script>
 </head>
 <body class="page-console">
   <header class="site-header">
     <div class="container">
-      <a class="brand" href="/" aria-label="返回公开总榜">
+      <a class="brand" href="./" aria-label="小组控制台首页">
         <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2.2" fill="currentColor"/><rect x="13.3" y="3.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="3.3" y="13.3" width="7.4" height="7.4" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13" y="13" width="8.5" height="8.5" rx="2.2" fill="currentColor" opacity=".3"/></svg>
         <span>Strategy Arena</span>
         <span class="brand-tag">小组控制台</span>
       </a>
-      <nav class="nav" aria-label="站点导航">
-        <a href="/">总榜</a>
-        <a href="/help/">参赛指南</a>
+      <nav class="nav" aria-label="站点导航" data-public-links>
+        <a href="PUBLIC_ORIGIN/">总榜</a>
+        <a href="PUBLIC_ORIGIN/help/">参赛指南</a>
       </nav>
       <div class="header-right">
         <span class="clock" title="每日北京时间 00:00 冻结策略版本"><span>距冻结</span><strong id="freeze-countdown">--:--:--</strong></span>
@@ -327,7 +327,7 @@
             <summary class="ref-summary">
               <span>
                 <span class="card-title">策略接口速查</span>
-                <span class="card-sub">入口签名与 <code class="inline">arena-python-2</code> 白名单</span>
+                <span class="card-sub">入口签名与 <code class="inline">arena-python-3</code> 白名单</span>
               </span>
               <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </summary>
@@ -345,6 +345,7 @@
                 <li><code>args[8]</code><span>对手最近 20 场历史（对方视角）</span></li>
               </ol>
               <p><strong>可导入：</strong><span class="module-list"><code>__future__</code><code>bisect</code><code>collections</code><code>dataclasses</code><code>decimal</code><code>fractions</code><code>functools</code><code>heapq</code><code>itertools</code><code>math</code><code>operator</code><code>random</code><code>re</code><code>statistics</code><code>typing</code></span></p>
+              <p class="muted">每一步决策都会重新执行模块顶层代码。顶层初始化计入单步 500 ms 时限。</p>
               <p class="muted"><code class="inline">random</code> 不含 <code class="inline">SystemRandom</code>。禁止 <code class="inline">global</code> / <code class="inline">nonlocal</code>、可变默认参数以及文件、网络、子进程操作。单步超时 500 ms，单个种子累计 3 次错误后剩余步骤默认合作。</p>
             </div>
           </details>
@@ -377,7 +378,7 @@
         </span>
         <div>
           <h2 id="delete-modal-title" class="dialog-title">撤销访问并申请删除？</h2>
-          <p class="dialog-desc">当前访问令牌会<strong>立即作废</strong>，本组留存源码会被安排删除。已冻结但未结束的场次和已发布的榜单不会改变。重新参赛需联系托管方解除退组并重新发放邀请。</p>
+          <p class="dialog-desc">当前访问令牌会<strong>立即作废</strong>，本组留存源码会被安排删除。已冻结但未结束的场次和已发布的榜单不会改变。原组号永久退役；如需重新参赛，请联系托管方领取新组号的邀请码。</p>
         </div>
       </div>
       <div class="dialog-body field">

@@ -6,7 +6,7 @@ import unittest
 from arena.course_policy import PolicyError, VERSION
 from arena.engine import MASK, PAYOUT
 from arena.guest import execute, load
-from arena.sandbox import EXAMPLES, Guest, Rejected, SandboxUnavailable, verify_runtime
+from arena.sandbox import EXAMPLES, Guest, Rejected, SandboxUnavailable, validate, verify_runtime
 
 
 def args(step=0):
@@ -100,7 +100,7 @@ def strategy(*args):
     def test_policy_rejects_explicit_unsupported_features(self):
         for source in ['from random import SystemRandom','from pathlib import Path','import collections.abc',
                        'from .math import sqrt','global x','def outer():\n x=1\n def inner():\n  nonlocal x',
-                       'def strategy(x, *, acc={}): pass']:
+                       'def strategy(x, *, acc={}): pass','helper = lambda cache=[]: None']:
             with self.subTest(source=source), self.assertRaises(PolicyError):
                 load(source)
 
@@ -117,6 +117,16 @@ class FixtureGuest(Guest):
 
 
 class RuntimeProtocol(unittest.TestCase):
+    def test_upload_probe_with_bom_and_masked_history(self):
+        source = b'\xef\xbb\xbfdef strategy(*args):\n' \
+                 b' if args[0] == 1:\n' \
+                 b'  for rows in args[7:]:\n' \
+                 b'   assert rows[:18] == (("m",)*25,)*18\n' \
+                 b'   assert "m" in rows[-1] and len(set(rows[-1])) > 1\n' \
+                 b' return "c"\n'
+        with patch.object(Guest,'_demo_source_allowed',return_value=True):
+            validate(source,True)
+
     def test_ordinary_demonstration_mode_cannot_execute_fixture_upload(self):
         with self.assertRaises(Rejected):
             Guest(BROKEN,True)
@@ -178,3 +188,17 @@ class RuntimeProtocol(unittest.TestCase):
             g.close()
         self.assertIsNone(g.proc)
         mock.wait.assert_called_once()
+
+    def test_missing_container_does_not_confirm_cleanup_while_client_is_pending(self):
+        guest = Guest(EXAMPLES['allc'])
+        client = Mock()
+        client.poll.return_value = None
+        client.wait.side_effect = subprocess.TimeoutExpired('docker',10)
+        guest.proc, guest.name = client, 'arena-synthetic'
+        absent = subprocess.CompletedProcess([],1,b'',b'Error: No such container: arena-synthetic')
+        with patch('arena.sandbox.subprocess.run',return_value=absent):
+            with self.assertRaises(SandboxUnavailable):
+                guest.close()
+        client.kill.assert_not_called()
+        self.assertIs(guest.proc,client)
+        self.assertTrue(guest.teardown_pending)

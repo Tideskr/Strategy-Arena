@@ -48,7 +48,7 @@ def main():
         worker=subprocess.Popen([cli,'dev','--local','--ip','127.0.0.1','--port',str(p),'--persist-to',str(home),
                                  '--var','ARENA_PUBLISH_TOKEN:'+token,'--var','ARENA_SIGNING_PUBLIC_KEYS:'+public_key['spki']],cwd=WEB,env=env,start_new_session=True)
         store=Store(Path(base)/'private.sqlite3')
-        srv=Server(('127.0.0.1',0),store,True)
+        srv=Server(('127.0.0.1',0),store,True,public_origin=address)
         t=threading.Thread(target=srv.serve_forever,daemon=True); t.start()
         os.environ['ARENA_DEMO']='1'
         def public(p, data=None, token=None):
@@ -70,7 +70,7 @@ def main():
             else: raise RuntimeError('Worker startup timed out')
             assert '策略联赛' in public('/')[1].decode()
             status,help_body=public('/help/')
-            assert status==200 and '参赛指南' in help_body.decode() and b'href="/submit/"' in help_body
+            assert status==200 and '向托管方核实小组控制台网址' in help_body.decode() and b'href="/submit/"' not in help_body
             assert public('/api/strategy')[0]==404
             assert public('/api/import',{})[0]==401
             assert public('/cdn-cgi/local/scheduled')[0]==200

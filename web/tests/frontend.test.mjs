@@ -29,6 +29,11 @@ test('getScheduleTiming distinguishes pre-08:00 embargo and post-08:00 published
   const delayed = getScheduleTiming(postRelease, { day: '2026-08-19', today: '2026-08-19', status: 'delayed' });
   a.equal(delayed.releaseLabel, '今日公布已延迟');
   a.equal(delayed.releaseCountdown, '等待中');
+  for (const status of ['waiting', 'running']) {
+    const overdue = getScheduleTiming(Date.parse('2026-08-19T08:00:00+08:00'), { day: '2026-08-19', today: '2026-08-19', status });
+    a.equal(overdue.releaseLabel, delayed.releaseLabel);
+    a.equal(overdue.releaseCountdown, delayed.releaseCountdown);
+  }
 
   // Published snapshot with slow client clock (< 08:00) must not claim embargo
   const skewed = getScheduleTiming(preRelease, { day: '2026-08-19', today: '2026-08-19', status: 'published' });
@@ -94,6 +99,7 @@ test('verifyProofInBrowser verifies valid Ed25519 envelopes and rejects tamperin
   // Verify with raw base64url SPKI string
   const res2 = await verifyProofInBrowser(proof, spki, '2026-08-19');
   a.equal(res2.keyId, keyId);
+  await a.rejects(() => verifyProofInBrowser(proof, 'abcde', '2026-08-19'), /base64url 编码格式无效/);
 
   // Reject wrong day
   await a.rejects(() => verifyProofInBrowser(proof, pubJson, '2026-08-20'), /日期不匹配/);

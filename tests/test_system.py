@@ -15,9 +15,26 @@ from arena.client import request
 from arena.engine import config_of
 from arena.sandbox import EXAMPLES, Guest, Rejected, SandboxUnavailable, command, preflight
 from arena.scheduler import evaluate,publish_payload,revision
-from arena.store import Store,cutoff
+from arena.store import Store,cutoff,digest
 
 class Integration(unittest.TestCase):
+    def test_http_boundaries_and_bom_digest(self):
+        with urllib.request.urlopen(urllib.request.Request(self.origin+'/',method='HEAD'),timeout=3) as response:
+            self.assertEqual(response.status,200)
+            self.assertEqual(response.headers['Cache-Control'],'no-store')
+            self.assertIn('frame-ancestors',response.headers['Content-Security-Policy'])
+            self.assertGreater(int(response.headers['Content-Length']),0)
+            self.assertEqual(response.read(),b'')
+        token=self.enroll(1)
+        error=self.api('strategy',b'',token,status=422,raw=True)
+        self.assertIn('1–32768',error['error'])
+        for value in (1,1.0):
+            self.api('delete',{'confirm':value},token,status=400)
+        source=b'\xef\xbb\xbf'+EXAMPLES['allc']
+        with patch.object(Guest,'_demo_source_allowed',return_value=True):
+            result=self.api('strategy',source,token,raw=True)
+        self.assertEqual(result['sha256'],digest(source))
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

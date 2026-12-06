@@ -3,6 +3,7 @@ import io
 import json
 import threading
 import unittest
+from concurrent.futures import Future
 from contextlib import redirect_stderr
 from datetime import date, timedelta
 from pathlib import Path
@@ -10,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from arena.engine import config_of, run
-from arena.sandbox import EXAMPLES
+from arena.sandbox import EXAMPLES, SandboxUnavailable
 from arena.scheduler import _run_locked, compatible_revision, evaluate, publish_payload, revision, run_estimate, tick, work
 from arena.store import EstimateConflict, Store, cutoff
 
@@ -186,7 +187,10 @@ class ControlAndWork(unittest.TestCase):
         def expired(*_args):
             if not observed:
                 observed.append(True)
-                cut=(date.fromisoformat(DAY)+timedelta(days=3)).isoformat()
+                cut=(date.fromisoformat(DAY)+timedelta(days=2)).isoformat()
+                tick(self.store,True,cutoff(cut)-1)
+                with self.store.tx() as db:
+                    self.assertEqual(db.execute('SELECT status FROM runs WHERE day=?',(DAY,)).fetchone()[0],'running')
                 tick(self.store,True,cutoff(cut))
             return 'c',None
         with patch('arena.scheduler.GuestPool.call',side_effect=expired), \
@@ -301,6 +305,63 @@ class ControlAndWork(unittest.TestCase):
         self.store.request_estimate(1,when)
         estimate=run_estimate(self.store,DAY,1,True)
         self.assertEqual((estimate['score'],estimate['avg'],estimate['games']),(210,105,2))
+
+    def test_estimate_uses_fresh_guests_for_each_seed(self):
+        cfg=config_of({'rounds':1,'seed_count':2,'fixed_seeds':[3,7]})
+        manifest=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        official=evaluate(self.store,manifest,True,2)
+        with self.store.tx(True) as db:
+            db.execute('UPDATE runs SET published=1 WHERE day=?',(DAY,))
+        self.store.request_estimate(1,cutoff(DAY,9))
+        guests_by_seed=[]
+        def capture(guests,call,*args,**kwargs):
+            self.assertTrue(all(guest.proc is None for roster in guests_by_seed for guest in roster.values()))
+            guests_by_seed.append(guests)
+            return run(guests,call,*args,**kwargs)
+        with patch('arena.scheduler.run',side_effect=capture):
+            result=run_estimate(self.store,DAY,1,True)
+        self.assertEqual(len(guests_by_seed),2)
+        self.assertIsNot(guests_by_seed[0][1],guests_by_seed[1][1])
+        self.assertEqual(result['score'],next(row['score'] for row in official['rows'] if row['group']==1))
+
+    def test_later_parallel_seed_failure_stops_unscheduled_seeds(self):
+        cfg=config_of({'rounds':1,'seed_count':3,'fixed_seeds':[3,7,9]})
+        manifest=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        running,failed=Future(),Future()
+        running.set_running_or_notify_cancel()
+        failed.set_exception(RuntimeError('seed failed'))
+        with patch('arena.scheduler.ProcessPoolExecutor') as executor:
+            submit=executor.return_value.__enter__.return_value.submit
+            submit.side_effect=[running,failed]
+            with self.assertRaisesRegex(RuntimeError,'seed failed'):
+                evaluate(self.store,manifest,True,2)
+        self.assertEqual([call.args[3] for call in submit.call_args_list],[0,1])
+        self.assertTrue(executor.call_args.kwargs['initargs'][0].is_set())
+
+    def test_estimate_missing_reference_does_not_keep_queue_head(self):
+        source=self.store.path.parent/'reference.py'
+        source.write_bytes(EXAMPLES['tft'])
+        cfg=config_of({'rounds':1,'seed_count':1,'fixed_seeds':[3],'reference':{'name':'test','path':str(source)}})
+        manifest=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(manifest)
+        self.store.request_estimate(1,cutoff(DAY,9))
+        source.unlink()
+        work(self.store,True,cutoff(DAY,9))
+        with self.store.tx() as db:
+            status,error=db.execute('SELECT status,error FROM estimates WHERE day=?',(DAY,)).fetchone()
+        self.assertEqual(status,'failed')
+        self.assertIn('强基准源码不可读',error)
+
+    def test_estimate_sandbox_failure_keeps_the_next_team_queued(self):
+        manifest=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(manifest)
+        when=cutoff(DAY,9)
+        self.store.request_estimate(1,when)
+        self.store.request_estimate(2,when+1)
+        with patch('arena.scheduler.preflight',side_effect=SandboxUnavailable('sandbox offline')), redirect_stderr(io.StringIO()):
+            work(self.store,True,when+2)
+        with self.store.tx() as db:
+            self.assertEqual([row[0] for row in db.execute('SELECT status FROM estimates ORDER BY team')],['failed','queued'])
 
     def test_worker_refuses_legacy_estimate_before_publication(self):
         today=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))

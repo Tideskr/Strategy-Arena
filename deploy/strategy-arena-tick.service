@@ -12,4 +12,4 @@ EnvironmentFile=/opt/strategy-arena/release.env
 EnvironmentFile=-/etc/strategy-arena-signing.env
 ExecStart=/usr/bin/python3.12 -m arena.scheduler tick
 TimeoutStartSec=55s
-UMask=0077
+UMask=0007

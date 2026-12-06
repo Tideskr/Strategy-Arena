@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 
 SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
@@ -23,13 +24,14 @@ def backup_db(source: Path, dest_dir: Path, keep_days: int) -> Path:
     fd = os.open(tmp_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
     os.close(fd)
     try:
-        src = sqlite3.connect(f'file:{source}?mode=ro', uri=True, timeout=30)
-        dst = sqlite3.connect(tmp_path, timeout=30)
+        src = sqlite3.connect(f'{source.resolve().as_uri()}?mode=ro', uri=True, timeout=30)
         try:
-            with dst:
+            dst = sqlite3.connect(tmp_path, timeout=30)
+            try:
                 src.backup(dst)
+            finally:
+                dst.close()
         finally:
-            dst.close()
             src.close()
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, final_path)
@@ -46,14 +48,15 @@ def backup_db(source: Path, dest_dir: Path, keep_days: int) -> Path:
 
 
 def main(argv=None) -> int:
-    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--db', default=os.environ.get('ARENA_DB', '/var/lib/strategy-arena/arena.sqlite3'))
     parser.add_argument('--out', required=True, help='owner-only backup directory')
     parser.add_argument('--keep-days', type=int, default=14, help='prune backups older than N days (0 disables)')
     opts = parser.parse_args(argv)
+    source = Path(opts.db)
     try:
-        path = backup_db(Path(opts.db), Path(opts.out), opts.keep_days)
+        os.umask(0o007 if stat.S_IMODE(source.stat().st_mode) == 0o660 else 0o077)
+        path = backup_db(source, Path(opts.out), opts.keep_days)
     except Exception as exc:
         print(f'backup failed: {exc}', file=sys.stderr)
         return 1

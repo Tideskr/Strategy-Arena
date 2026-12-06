@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import runpy
+import sqlite3
 import stat
 import tempfile
 import unittest
@@ -44,3 +46,20 @@ class StorePermissions(unittest.TestCase):
                 self.path.chmod(mode)
                 with self.assertRaisesRegex(RuntimeError,'shared database'):
                     Store(self.path)
+
+    def test_online_backup_reads_wal_and_escapes_source_name(self):
+        script=Path(__file__).resolve().parents[1]/'deploy'/'backup-sqlite.py'
+        backup_db=runpy.run_path(str(script))['backup_db']
+        source=self.path.with_name('arena?#%.sqlite3')
+        store=Store(source)
+        with store.tx() as hold_wal:
+            hold_wal.execute('SELECT COUNT(*) FROM teams').fetchone()
+            store.invite(123)
+            self.assertTrue(Path(str(source)+'-wal').exists())
+            live=backup_db(source,source.parent/'live',0)
+        self.assertFalse(Path(str(source)+'-wal').exists())
+        idle=backup_db(source,source.parent/'idle',0)
+        for path in (live,idle):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o600)
+            with sqlite3.connect(path) as backup:
+                self.assertEqual(backup.execute('SELECT id FROM teams').fetchone()[0],123)

@@ -13,4 +13,4 @@ Environment=PATH=/opt/strategy-arena/deploy/sandbox-bin:/usr/bin:/bin
 UnsetEnvironment=ARENA_SIGNING_KEY ARENA_PUBLISH_TOKEN
 ExecStart=/usr/bin/python3.12 -m arena.scheduler work
 TimeoutStartSec=24h
-UMask=0077
+UMask=0007

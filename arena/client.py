@@ -39,11 +39,11 @@ def main():
     o=p.parse_args()
     try:
         path=o.cmd
-        token=None if o.cmd=='enroll' else getpass.getpass('Team token: ')
+        token=None if o.cmd=='enroll' else getpass.getpass('Team token: ').strip()
         data=None
         mime='application/json'
         if o.cmd=='enroll':
-            data={'invite':getpass.getpass('One-time invite: ')}
+            data={'invite':getpass.getpass('One-time invite: ').strip()}
         if o.cmd=='name':
             data={'name':o.name}
         if o.cmd in ('join','leave'):

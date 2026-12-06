@@ -33,6 +33,7 @@ function savePinnedGroup(group) {
 
 const state = {
   snapshot: null,
+  today: null,
   availableDays: [],
   selectedDay: null,
   targetDay: undefined,
@@ -74,6 +75,7 @@ function syncClockFromResponse(res) {
   }
 }
 
+let scheduleWindow;
 function updateClock() {
   const now = serverNowMs();
   const timing = getScheduleTiming(now, state.snapshot);
@@ -84,6 +86,7 @@ function updateClock() {
   $('release-countdown').textContent = timing.releaseCountdown;
   $('release-target').textContent = timing.releaseTarget;
   $('daybar').style.setProperty('--t', beijingDayFraction(now).toFixed(4));
+  return timing;
 }
 
 /* ---------- Date controls ---------- */
@@ -92,7 +95,8 @@ function updateDateControls(snapshot) {
   const days = [...new Set([snapshot.today, ...(snapshot.days || []), snapshot.day])]
     .filter(Boolean)
     .sort((a, b) => b.localeCompare(a));
-  const unchanged = days.length === state.availableDays.length && days.every((d, i) => d === state.availableDays[i]);
+  const unchanged = snapshot.today === state.today && days.length === state.availableDays.length && days.every((d, i) => d === state.availableDays[i]);
+  state.today = snapshot.today;
   if (!unchanged) {
     state.availableDays = days;
     select.replaceChildren(...days.map((d) => new Option(d === snapshot.today ? `${d} 今日` : d, d)));
@@ -159,6 +163,10 @@ function hideBoardData() {
 }
 
 function renderSnapshot(snapshot) {
+  if (snapshot.day === snapshot.today && ['waiting', 'running'].includes(snapshot.status)
+      && serverNowMs() >= Date.parse(`${snapshot.day}T08:00:00+08:00`)) {
+    snapshot = { ...snapshot, status: 'delayed' };
+  }
   state.snapshot = snapshot;
   state.selectedDay = snapshot.day;
   const meta = STATUS_META[snapshot.status] || {
@@ -213,11 +221,18 @@ function renderSnapshot(snapshot) {
   }
 }
 
-function renderFetchError(message) {
+function renderFetchError(message, day) {
   state.verifySeq += 1;
+  state.snapshot = null;
+  state.selectedDay = day ?? state.today;
+  updateDateControls({ day: state.selectedDay, today: state.today, days: state.availableDays });
   $('status-badge').className = 'badge badge-dot badge-lg status-error';
   $('status-text').textContent = '暂不可用';
-  $('status-sub').textContent = '数据同步失败';
+  $('status-sub').textContent = day || '数据同步失败';
+  $('config-primary').textContent = '—';
+  $('config-secondary').textContent = '—';
+  $('board-subtitle').textContent = state.selectedDay || '联赛信息暂不可用';
+  updateClock();
   hideBoardData();
   showStatePanel({
     iconName: 'offline',
@@ -259,7 +274,10 @@ async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
     return true;
   } catch (err) {
     if (seq !== state.requestSeq) return false;
-    if (!silent || !state.snapshot) renderFetchError(err.message);
+    if (!silent || !state.snapshot) {
+      renderFetchError(err.message, day);
+      if (updateUrl) syncDayToUrl(day, state.today);
+    }
     return false;
   } finally {
     if (seq === state.requestSeq) {
@@ -271,9 +289,8 @@ async function loadLeague(day, { updateUrl = true, silent = false } = {}) {
 
 function shouldAutoRefresh() {
   if (document.hidden || state.loading) return false;
-  if (!state.snapshot) return true;
   // Archived days are final; only the live day changes.
-  return state.targetDay === undefined || state.targetDay === state.snapshot.today;
+  return state.targetDay === undefined || state.targetDay === state.today;
 }
 
 /* ---------- Events ---------- */
@@ -346,8 +363,19 @@ function bindEvents() {
 
 /* ---------- Boot ---------- */
 bindEvents();
-updateClock();
-window.setInterval(updateClock, 1000);
+scheduleWindow = updateClock().scheduleWindow;
+window.setInterval(() => {
+  const timing = updateClock();
+  if (timing.scheduleWindow === scheduleWindow) return;
+  const snapshot = state.snapshot;
+  if (timing.scheduleWindow === timing.todayReleaseMs && snapshot?.day === state.today
+      && ['waiting', 'running'].includes(snapshot.status) && Date.parse(`${snapshot.day}T08:00:00+08:00`) === timing.todayReleaseMs) {
+    renderSnapshot(snapshot);
+  }
+  if (state.loading) return;
+  if (shouldAutoRefresh()) loadLeague(state.targetDay, { updateUrl: false, silent: true });
+  scheduleWindow = timing.scheduleWindow;
+}, 1000);
 loadLeague(readDayFromUrl() || undefined, { updateUrl: false });
 window.setInterval(() => {
   if (shouldAutoRefresh()) loadLeague(state.targetDay, { updateUrl: false, silent: true });

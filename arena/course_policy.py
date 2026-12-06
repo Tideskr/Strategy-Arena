@@ -10,7 +10,7 @@ import importlib
 import random
 from types import ModuleType
 
-VERSION = 'arena-python-2'
+VERSION = 'arena-python-3'
 MODULES = frozenset({
     '__future__', 'bisect', 'collections', 'dataclasses', 'decimal', 'fractions',
     'functools', 'heapq', 'itertools', 'math', 'operator', 'random', 're',
@@ -47,7 +47,7 @@ def load(source):
     for node in ast.walk(tree):
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             raise PolicyError('global and nonlocal statements are not allowed')
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             if any(contains_mutable_literal(x) for x in (*node.args.defaults, *node.args.kw_defaults)):
                 raise PolicyError('obvious mutable default')
         if isinstance(node, ast.Import) and any(x.name not in MODULES for x in node.names):

@@ -7,7 +7,7 @@ class AdminAccess:
         self.issuer = issuer.rstrip('/')
         self.audience = audience
         self.email = email.lower()
-        self.origin = origin
+        self.origin = origin.rstrip('/')
         self.password_user = password_user
         self.keys = PyJWKClient(self.issuer + '/cdn-cgi/access/certs', timeout=5)
 

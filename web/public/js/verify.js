@@ -19,7 +19,7 @@ function b64urlEncode(bytes) {
 }
 
 function b64urlDecode(input, maxBytes) {
-  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input)) {
+  if (typeof input !== 'string' || input.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(input)) {
     throw new Error('base64url 编码格式无效');
   }
   if (input.length > Math.ceil((maxBytes * 4) / 3)) {

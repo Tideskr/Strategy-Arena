@@ -49,6 +49,7 @@ const state = {
   filter: 'all',
   query: '',
   busy: false,
+  refreshing: null,
   lastSync: 0,
   flash: new Set(),
   issued: [],
@@ -188,6 +189,13 @@ function matchesFilter(t, filter) {
 }
 
 /* ---------- Render ---------- */
+function runPublication(run) {
+  if (run.status === 'expired') return run.published ? '已同步超期状态' : '待同步超期状态';
+  if (run.status === 'empty') return run.published ? '已同步未成赛状态' : '待同步未成赛状态';
+  if (run.published) return '榜单已发布';
+  return beijingHour() >= 8 ? '公布延迟' : '等待 08:00 公布';
+}
+
 function renderKpis(o, counts) {
   const used = o.capacity - o.remaining;
   $('kpi-used').textContent = String(used);
@@ -211,7 +219,7 @@ function renderKpis(o, counts) {
     const ratio = today.seed_count ? today.finished / today.seed_count : 0;
     const late = !today.published && beijingHour() >= 8 && !['empty', 'expired'].includes(today.status);
     setMeter($('kpi-run-meter'), ratio, today.status === 'expired' ? 'is-bad' : late ? 'is-warn' : today.published ? 'is-ok' : '');
-    foot.textContent = `${today.finished} / ${today.seed_count} 种子 · ${today.published ? '已发布' : late ? '公布延迟' : '08:00 公布'}`;
+    foot.textContent = `${today.status === 'empty' ? '无对局' : `${today.finished} / ${today.seed_count} 种子`} · ${runPublication(today)}`;
   }
 }
 
@@ -327,9 +335,9 @@ function renderRuns(o) {
         h('span', { className: 'stat-label', text: `今日 · ${o.today}` }),
         h('span', { className: `badge badge-dot ${meta.tone}`, text: meta.label }),
       ),
-      h('span', { className: 'stat-value', text: `${today.finished} / ${today.seed_count}` }),
-      meter,
-      h('span', { className: 'stat-foot', text: today.published ? (today.status === 'ready' ? '榜单已发布到公开站' : '状态已同步到公开站') : '等待 08:00 后发布' }),
+      h('span', { className: 'stat-value', text: today.status === 'empty' ? '无对局' : `${today.finished} / ${today.seed_count}` }),
+      today.status === 'empty' ? null : meter,
+      h('span', { className: 'stat-foot', text: runPublication(today) }),
     );
   } else {
     box.replaceChildren(
@@ -378,19 +386,20 @@ function renderAudit(o) {
     return;
   }
   $('audit-list').replaceChildren(...o.audit.map((e) => h('li', null,
-    h('span', { className: `badge ${e.action === 'issue' ? 'badge-accent' : 'badge-warn'}`, text: e.action === 'issue' ? '签发' : '补发' }),
+    h('span', { className: `badge ${e.action === 'issue' ? 'badge-accent' : 'badge-warn'}`, text: { issue: '签发', reissue: '补发', revoke: '补发并吊销' }[e.action] }),
     h('span', { className: 'who truncate' }, h('strong', { className: 'num', text: `第 ${e.team} 组` }), ` · ${e.actor}`),
     h('time', { className: 'when', text: stampFmt.format(e.at / 1000) }),
   )));
 }
 
 function renderSubtitle() {
-  const o = state.overview;
-  if (!o) return;
+  if (!state.overview) return;
   const now = serverNow();
   const nextFreeze = Math.floor((now + OFFSET_MS) / DAY_MS) * DAY_MS - OFFSET_MS + DAY_MS;
-  $('admin-subtitle').textContent = `北京时间 ${o.today} ${timeFmt.format(now)} · 下次冻结 ${o.next_day} 00:00（${formatDuration(nextFreeze - now)}后）`;
-  $('next-freeze').textContent = `下次冻结：${o.next_day} 00:00`;
+  const today = new Date(now + OFFSET_MS).toISOString().slice(0, 10);
+  const nextDay = new Date(nextFreeze + OFFSET_MS).toISOString().slice(0, 10);
+  $('admin-subtitle').textContent = `北京时间 ${today} ${timeFmt.format(now)} · 下次冻结 ${nextDay} 00:00（${formatDuration(nextFreeze - now)}后）`;
+  $('next-freeze').textContent = `下次冻结 ${nextDay} 00:00`;
 }
 
 function renderOverview() {
@@ -420,7 +429,12 @@ function renderSync() {
 }
 
 /* ---------- Data flow ---------- */
-async function refresh({ quiet = false } = {}) {
+function refresh(options) {
+  state.refreshing ??= fetchOverview(options).finally(() => { state.refreshing = null; });
+  return state.refreshing;
+}
+
+async function fetchOverview({ quiet = false } = {}) {
   const button = $('refresh-admin');
   button.classList.add('is-busy');
   try {
@@ -447,6 +461,7 @@ async function run(action) {
   if (state.busy) return;
   state.busy = true;
   try {
+    await state.refreshing;
     await action();
   } finally {
     state.busy = false;
@@ -459,11 +474,13 @@ function setFilter(filter) {
 }
 
 /* ---------- Dialogs ---------- */
-function confirmDialog({ title, desc, ok }) {
+function confirmDialog({ title, desc, ok, canRevoke = false }) {
   const dialog = $('confirm-dialog');
   $('confirm-title').textContent = title;
   $('confirm-desc').textContent = desc;
   $('confirm-ok').textContent = ok;
+  $('confirm-revoke-option').hidden = !canRevoke;
+  $('confirm-revoke').checked = false;
   return new Promise((resolve) => {
     const finish = (value) => {
       $('confirm-ok').removeEventListener('click', yes);
@@ -472,8 +489,8 @@ function confirmDialog({ title, desc, ok }) {
       if (dialog.open) dialog.close();
       resolve(value);
     };
-    const yes = () => finish(true);
-    const no = () => finish(false);
+    const yes = () => finish({ revoke: canRevoke && $('confirm-revoke').checked });
+    const no = () => finish(null);
     $('confirm-ok').addEventListener('click', yes);
     $('confirm-cancel').addEventListener('click', no);
     dialog.addEventListener('close', no);
@@ -485,17 +502,18 @@ function confirmDialog({ title, desc, ok }) {
 async function confirmReissue(team) {
   if (state.busy) return;
   const label = team.name ? `「${team.name}」第 ${team.team} 组` : `第 ${team.team} 组`;
-  const ok = await confirmDialog({
+  const confirmed = await confirmDialog({
     title: `为${label}重新签发邀请码？`,
     desc: team.activated
-      ? '未使用的旧邀请码立即作废。该组现有访问令牌会在新邀请码被激活时作废，请确认是本组成员申请补发。'
+      ? '未使用的旧邀请码立即作废。通常在激活新邀请码时替换旧令牌；如令牌已泄露，可同时吊销。'
       : '尚未使用的旧邀请码会立即作废。',
     ok: '重新签发',
+    canRevoke: team.activated,
   });
-  if (!ok) return;
+  if (!confirmed) return;
   await run(async () => {
     try {
-      const result = await api('invite', { group: team.team, reissue: true });
+      const result = await api('invite', { group: team.team, reissue: true, revoke: confirmed.revoke });
       showIssued([result]);
       state.flash.add(team.team);
       await refresh({ quiet: true });
@@ -516,6 +534,7 @@ function setInviteMode(mode) {
   $('invite-batch-form').hidden = single;
   $('invite-error').hidden = true;
   $('invite-submit').textContent = single ? '签发' : '签发这一批';
+  $('invite-submit').setAttribute('form', single ? 'invite-form' : 'invite-batch-form');
   (single ? $('issue-group') : $('batch-first')).focus();
   updateBatchPreview();
 }
@@ -534,7 +553,7 @@ function updateBatchPreview() {
     return;
   }
   const last = first + count - 1;
-  const taken = o.teams.filter((t) => t.team >= first && t.team <= last).map((t) => t.team);
+  const taken = [...o.teams.map((t) => t.team), ...o.retired].filter((n) => n >= first && n <= last);
   if (count < 1 || count > max || first < 1 || last > 9999) {
     preview.textContent = `组号须在 1–9999 之间，本批最多 ${max} 组。`;
     preview.className = 'invite-preview tone-neg';
@@ -553,14 +572,11 @@ function openInviteDialog() {
   $('invite-form').reset();
   $('invite-batch-form').reset();
   $('invite-capacity').textContent = `当前剩余 ${o.remaining} 个正式名额。待激活的邀请码同样占用名额。`;
-  const nextFree = (() => {
-    const used = new Set(o.teams.map((t) => t.team));
-    let n = o.teams.length ? Math.max(...used) + 1 : 1;
-    while (used.has(n)) n += 1;
-    return n <= 9999 ? n : '';
-  })();
-  $('issue-group').value = String(nextFree);
-  $('batch-first').value = String(nextFree);
+  const groups = o.teams.map((t) => t.team);
+  const used = new Set([...groups, ...o.retired]);
+  let nextFree = Math.max(0, ...groups) % 9999 + 1;
+  for (let i = 0; i < used.size && used.has(nextFree); i += 1) nextFree = nextFree % 9999 + 1;
+  $('issue-group').value = $('batch-first').value = used.has(nextFree) ? '' : String(nextFree);
   $('invite-dialog').showModal();
   setInviteMode(state.inviteMode);
 }
@@ -579,6 +595,7 @@ async function submitInvite() {
     const group = $('issue-group').valueAsNumber;
     if (!Number.isInteger(group) || group < 1 || group > 9999) return inviteError('请填写 1–9999 之间的组号。');
     if (state.overview.teams.some((t) => t.team === group)) return inviteError(`第 ${group} 组已存在，请在小组列表中使用「补发」。`);
+    if (state.overview.retired.includes(group)) return inviteError(`第 ${group} 组已退役，请使用其他组号。`);
     payload = { group, reissue: false };
   } else {
     const first = $('batch-first').valueAsNumber;
@@ -605,25 +622,28 @@ async function submitInvite() {
 }
 
 function invitationText({ group, invite }) {
-  const consoleUrl = new URL('/submit/', window.location.origin);
+  const consoleUrl = new URL(state.overview.console_url, window.location.origin);
   return `Strategy Arena 第 ${group} 组\n控制台 ${consoleUrl}\n一次性邀请码 ${invite}`;
 }
 
 async function copyInvitations(list, button) {
+  const issued = state.issued;
   try {
     await navigator.clipboard.writeText(list.map(invitationText).join('\n\n'));
+    if (state.issued !== issued) return;
     for (const item of list) state.issuedCopiedGroups.add(item.group);
     if (button) {
-      const originalLabel = button.dataset.origLabel || button.textContent;
-      button.dataset.origLabel = originalLabel;
+      const originalLabel = button === $('copy-invite') ? copyLabel(issued) : '复制';
       button.textContent = '已复制';
-      window.setTimeout(() => { if (button.isConnected) button.textContent = originalLabel; }, 1600);
+      window.setTimeout(() => { if (state.issued === issued) button.textContent = originalLabel; }, 1600);
     }
     toast(list.length > 1 ? `已复制 ${list.length} 条邀请` : `已复制第 ${list[0].group} 组邀请`, 'success');
   } catch {
     toast('复制失败，请手动选中复制', 'error');
   }
 }
+
+const copyLabel = (list) => list.length > 1 ? '复制全部邀请' : '复制发给小组的信息';
 
 function showIssued(list) {
   state.issued = list;
@@ -639,7 +659,7 @@ function showIssued(list) {
       copy,
     );
   }));
-  $('copy-invite').textContent = multiple ? '复制全部邀请' : '复制发给小组的信息';
+  $('copy-invite').textContent = copyLabel(list);
   $('issued-dialog').showModal();
 }
 
@@ -666,7 +686,7 @@ async function closeIssued() {
 
 /* ---------- Wiring ---------- */
 function bindEvents() {
-  $('refresh-admin').addEventListener('click', () => run(() => refresh()));
+  $('refresh-admin').addEventListener('click', () => { if (!state.busy) refresh(); });
   $('open-invite').addEventListener('click', openInviteDialog);
   $('team-query').addEventListener('input', (e) => {
     state.query = e.target.value;
@@ -692,7 +712,6 @@ function bindEvents() {
   }
   $('batch-first').addEventListener('input', updateBatchPreview);
   $('batch-count').addEventListener('input', updateBatchPreview);
-  $('invite-submit').addEventListener('click', submitInvite);
   for (const form of [$('invite-form'), $('invite-batch-form')]) {
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -714,18 +733,18 @@ function bindEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && Date.now() - state.lastSync > REFRESH_MS && !anyDialogOpen()) run(() => refresh({ quiet: true }));
+    if (!document.hidden && Date.now() - state.lastSync > REFRESH_MS && !anyDialogOpen() && !state.busy) refresh({ quiet: true });
   });
 }
 
 /* ---------- Boot ---------- */
 initTheme();
 bindEvents();
-run(() => refresh());
+refresh();
 window.setInterval(() => {
   renderSubtitle();
   renderSync();
 }, 1000);
 window.setInterval(() => {
-  if (!document.hidden && !anyDialogOpen() && !state.busy) run(() => refresh({ quiet: true }));
+  if (!document.hidden && !anyDialogOpen() && !state.busy) refresh({ quiet: true });
 }, REFRESH_MS);

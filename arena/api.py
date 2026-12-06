@@ -1,5 +1,6 @@
 """Private-host service. Bind to loopback; terminate TLS at the independent host."""
 from collections import defaultdict, deque
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -16,6 +17,7 @@ from .sandbox import MAX_SOURCE, Rejected, SandboxUnavailable, preflight, valida
 from .store import EstimateConflict, InviteConflict, Store, dump
 
 STATIC=Path(__file__).with_name('static')
+FAVICON=STATIC.parents[1]/'web'/'public'/'favicon.svg'
 LOG=logging.getLogger(__name__)
 class Limiter:
     def __init__(self):
@@ -40,10 +42,12 @@ class Limiter:
 
 class Server(ThreadingHTTPServer):
     daemon_threads=True
-    def __init__(self, addr, store, demo, admin=None):
+    def __init__(self, addr, store, demo, admin=None, *, public_origin='', console_url='/'):
         super().__init__(addr,Handler)
         self.store,self.demo=store,demo
         self.admin=admin
+        self.public_origin=public_origin
+        self.console_url=console_url
         self.limiter=Limiter()
         self.validation=threading.BoundedSemaphore(2)
 
@@ -59,12 +63,14 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(12)
-    def response(self,status,payload,mime='application/json; charset=utf-8'):
+    def response(self,status,payload,mime='application/json; charset=utf-8',*,location=None):
         if not isinstance(payload,bytes):
             payload=dump(payload).encode()
         self.send_response(status)
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(payload)))
+        if location is not None:
+            self.send_header('Location',location)
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
@@ -78,14 +84,22 @@ class Handler(BaseHTTPRequestHandler):
                              "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
                              "base-uri 'none'; form-action 'self'")
         self.end_headers()
-        self.wfile.write(payload)
+        if self.command!='HEAD':
+            self.wfile.write(payload)
+    def page(self,name):
+        html=(STATIC/name).read_text(encoding='utf-8')
+        origin=self.server.public_origin
+        html=html.replace('PUBLIC_ORIGIN',escape(origin,quote=True))
+        if not origin:
+            html=html.replace('data-public-links','hidden')
+        return self.response(200,html.encode(),'text/html; charset=utf-8')
     def body(self,limit,kind):
         if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length') or [])!=1:
             raise HTTPError(411,'需要固定请求长度')
         if self.headers.get('Content-Type','').split(';',1)[0].strip().lower()!=kind:
             raise HTTPError(415,'请求类型不支持')
         size=self.headers['Content-Length']
-        if not re.fullmatch(r'[0-9]{1,9}',size) or not 0<int(size)<=limit:
+        if not re.fullmatch(r'[0-9]{1,9}',size) or int(size)>limit:
             raise HTTPError(413,'文件或请求过大')
         data=self.rfile.read(int(size))
         if len(data)!=int(size):
@@ -96,20 +110,25 @@ class Handler(BaseHTTPRequestHandler):
         if admin is None:
             raise HTTPError(404,'页面不存在')
         path=urlsplit(self.path).path
+        if not post and path in ('/admin','/admin/workspace'):
+            return self.response(308,b'',location=path+'/')
         if not post and path=='/admin/':
-            return self.response(200,(STATIC/'admin-login.html').read_bytes(),'text/html; charset=utf-8')
+            return self.page('admin-login.html')
+        if not post and path=='/admin/console.css':
+            return self.response(200,(STATIC/'console.css').read_bytes(),'text/css; charset=utf-8')
+        if not post and path=='/admin/favicon.svg':
+            return self.response(200,FAVICON.read_bytes(),'image/svg+xml')
         if not path.startswith('/admin/workspace/'):
             raise HTTPError(404,'页面不存在')
         actor=admin.authenticate(self.headers.get('Cf-Access-Jwt-Assertion',''),
                                  self.headers.get('X-Arena-Admin-User',''))
         if not post:
-            assets={'/admin/workspace/':('admin.html','text/html'),
-                    '/admin/workspace/admin.js':('admin.js','text/javascript')}
-            if path in assets:
-                name,kind=assets[path]
-                return self.response(200,(STATIC/name).read_bytes(),kind+'; charset=utf-8')
+            if path=='/admin/workspace/':
+                return self.page('admin.html')
+            if path=='/admin/workspace/admin.js':
+                return self.response(200,(STATIC/'admin.js').read_bytes(),'text/javascript; charset=utf-8')
             if path=='/admin/workspace/api/overview':
-                return self.response(200,self.server.store.admin_overview())
+                return self.response(200,self.server.store.admin_overview() | {'console_url':self.server.console_url})
         elif path in ('/admin/workspace/api/invite','/admin/workspace/api/invite-batch'):
             if self.headers.get('Origin')!=admin.origin:
                 raise HTTPError(403,'请求来源无效')
@@ -122,10 +141,12 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('请填写有效的起始组号和数量')
                     invites=self.server.store.invite_batch(body['first'],body['count'],actor=actor)
                     return self.response(201,{'invites':invites})
-                if set(body)!={'group','reissue'} or type(body['group']) is not int or type(body['reissue']) is not bool:
+                revoke=body.get('revoke',False)
+                if (set(body)-{'revoke'}!={'group','reissue'} or type(body['group']) is not int
+                        or type(body['reissue']) is not bool or type(revoke) is not bool or (revoke and not body['reissue'])):
                     raise ValueError('请填写有效的组号')
                 group=body['group']
-                invite=self.server.store.invite(group,actor=actor,reissue=body['reissue'])
+                invite=self.server.store.invite(group,actor=actor,reissue=body['reissue'],revoke=revoke)
             except InviteConflict as error:
                 raise HTTPError(409,str(error)) from None
             except ValueError as error:
@@ -137,9 +158,12 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path=='/admin' or path.startswith('/admin/'):
             return self.dispatch_admin(post)
-        if not post and path in ('/','/console.js','/console.css'):
-            names={'/':('console.html','text/html'),'/console.js':('console.js','text/javascript'),
-                   '/console.css':('console.css','text/css')}
+        if not post and path=='/':
+            return self.page('console.html')
+        if not post and path=='/favicon.svg':
+            return self.response(200,FAVICON.read_bytes(),'image/svg+xml')
+        if not post and path in ('/console.js','/console.css'):
+            names={'/console.js':('console.js','text/javascript'),'/console.css':('console.css','text/css')}
             name,kind=names[path]
             return self.response(200,(STATIC/name).read_bytes(),kind+'; charset=utf-8')
         if not path.startswith('/api/'):
@@ -162,15 +186,16 @@ class Handler(BaseHTTPRequestHandler):
         auth=self.headers.get('Authorization','')
         if not re.fullmatch(r'Bearer [A-Za-z0-9_-]{43}',auth):
             raise PermissionError()
-        team=db.authenticate(auth[7:])
+        token=auth[7:]
+        team=db.authenticate(token)
         if not post and path=='/api/me':
-            return self.response(200,db.console(team))
+            return self.response(200,db.console(team,token=token))
         if post and path=='/api/name':
             body=doc()
             if set(body)!={'name'} or not isinstance(body['name'],str):
                 raise ValueError()
             try:
-                name=db.rename(team,body['name'])
+                name=db.rename(team,body['name'],token=token)
             except ValueError as error:
                 raise HTTPError(400,str(error)) from None
             return self.response(200,{'name':name})
@@ -178,18 +203,19 @@ class Handler(BaseHTTPRequestHandler):
             body=doc()
             if set(body)!={'active'} or type(body['active']) is not bool:
                 raise ValueError()
-            db.member(team,body['active'])
+            db.member(team,body['active'],token=token)
             return self.response(200,{'ok':True})
         if post and path=='/api/restore':
             body=doc()
             if set(body)!={'version'} or type(body['version']) is not int or not 1<=body['version']<2**63:
                 raise ValueError()
-            db.restore(team,body['version'])
+            db.restore(team,body['version'],token=token)
             return self.response(200,{'ok':True})
         if post and path=='/api/delete':
-            if doc()!={'confirm':True}:
+            body=doc()
+            if set(body)!={'confirm'} or body['confirm'] is not True:
                 raise ValueError()
-            db.retire(team)
+            db.retire(team,token=token)
             db.cleanup()
             return self.response(200,{'ok':True})
         if post and path=='/api/estimate':
@@ -197,11 +223,13 @@ class Handler(BaseHTTPRequestHandler):
             if set(body)!={'version'} or type(body['version']) is not int or not 1<=body['version']<2**63:
                 raise ValueError()
             try:
-                return self.response(202,db.request_estimate(team,expected_version=body['version']))
+                return self.response(202,db.request_estimate(team,expected_version=body['version'],token=token))
             except EstimateConflict as e:
                 raise HTTPError(409,str(e)) from None
         if post and path=='/api/strategy':
             code=self.body(MAX_SOURCE,'application/octet-stream')
+            if not code:
+                raise HTTPError(422,'策略文件必须为 1–32768 字节')
             if not self.server.validation.acquire(blocking=False):
                 raise HTTPError(503,'验证队列繁忙，请稍后再试')
             try:
@@ -209,11 +237,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise HTTPError(429,'本组提交过于频繁')
                 validate(code,self.server.demo)
             except Rejected as e:
-                db.reject(team)
+                db.reject(team,token=token)
                 raise HTTPError(422,str(e)) from None
             finally:
                 self.server.validation.release()
-            return self.response(201,db.submit(team,code))
+            return self.response(201,db.submit(team,code,token=token))
         raise HTTPError(404,'接口不存在')
     def handle_safe(self,post):
         try:
@@ -239,11 +267,12 @@ class Handler(BaseHTTPRequestHandler):
             self.response(500,{'error':'服务暂不可用'})
     def do_GET(self):
         self.handle_safe(False)
+    do_HEAD=do_GET
     def do_POST(self):
         self.handle_safe(True)
 
 def main():
-    os.umask(0o077)
+    os.umask(0o007 if os.environ.get('ARENA_DB_GROUP') else 0o077)
     demo=os.environ.get('ARENA_DEMO')=='1'
     preflight(demo)
     store=Store(os.environ.get('ARENA_DB','private/arena.sqlite3'))
@@ -252,7 +281,10 @@ def main():
         from .admin import AdminAccess
         admin=AdminAccess(issuer,os.environ['ARENA_ADMIN_AUDIENCE'],os.environ['ARENA_ADMIN_EMAIL'],
                           os.environ['ARENA_ADMIN_ORIGIN'],os.environ['ARENA_ADMIN_PASSWORD_USER'])
-    with Server(('127.0.0.1',int(os.environ.get('ARENA_PORT','8788'))),store,demo,admin) as srv:
+    public_origin=os.environ.get('ARENA_WORKER_ORIGIN','').rstrip('/')
+    console_url=os.environ.get('ARENA_CONSOLE_URL') or ('/submit/' if admin and admin.origin==public_origin else '/')
+    with Server(('127.0.0.1',int(os.environ.get('ARENA_PORT','8788'))),store,demo,admin,
+                public_origin=public_origin,console_url=console_url) as srv:
         srv.serve_forever()
 
 if __name__=='__main__':

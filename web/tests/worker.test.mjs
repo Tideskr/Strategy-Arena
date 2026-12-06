@@ -59,6 +59,7 @@ test('Ed25519 payload is pinned, embargoed, and validates scoreboard and manifes
   a.equal(await verifySigned(proof,release,otherDer),null);
   a.ok(await verifySigned(proof,release,otherDer+','+pin));
   a.ok(await verifySigned(proof,release,', '+pin+', '));
+  a.ok(await verifySigned(proof,release,otherDer+'=,'+pin));
   a.equal(await verifySigned({...proof,payload:seal({...payload,groups:1}).payload},release,pin),null);
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,games_per_group:9}}),release,pin),null);
   a.equal(await verifySigned(seal({...payload,manifest:{...payload.manifest,sources:['private']}}),release,pin),null);
@@ -99,6 +100,7 @@ test('worker sets strict CSP, caches static assets briefly, keeps API no-store, 
     ASSETS:{
       async fetch(req){
         const path=new URL(req.url).pathname;
+        if (req.headers.has('if-none-match')) return new Response(null,{status:304});
         return new Response('ok',{status:path==='/missing.css'?404:200});
       }
     },
@@ -119,6 +121,9 @@ test('worker sets strict CSP, caches static assets briefly, keeps API no-store, 
   const cssRes=await worker.fetch(new Request('https://arena.skr.moe/styles.css'),env);
   a.equal(cssRes.headers.get('cache-control'),'public, max-age=300, must-revalidate');
   a.match(cssRes.headers.get('content-security-policy'),/default-src 'none'.*script-src 'self'.*img-src 'self'/);
+  const conditional = await worker.fetch(new Request('https://arena.skr.moe/styles.css',{headers:{'if-none-match':'"cached"'}}),env);
+  a.equal(conditional.status,304);
+  a.equal(conditional.headers.get('cache-control'),cssRes.headers.get('cache-control'));
 
   const htmlRes=await worker.fetch(new Request('https://arena.skr.moe/'),env);
   a.equal(htmlRes.headers.get('cache-control'),'no-cache');

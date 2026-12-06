@@ -72,7 +72,7 @@ export function getScheduleTiming(nowMs = Date.now(), snapshot = null) {
       releaseLabel = '距今日 08:00 公布';
       releaseCountdown = formatDuration(todayReleaseMs - nowMs);
       releaseTarget = `今日 08:00 解禁（当前静默期）`;
-    } else if (snapshot.status === 'delayed') {
+    } else if (['waiting', 'running', 'delayed'].includes(snapshot.status)) {
       releaseLabel = '今日公布已延迟';
       releaseCountdown = '等待中';
       releaseTarget = '评测仍在恢复或同步，就绪后自动公布';
@@ -92,6 +92,8 @@ export function getScheduleTiming(nowMs = Date.now(), snapshot = null) {
   }
 
   return {
+    todayReleaseMs,
+    scheduleWindow: nowMs < todayReleaseMs ? bjMidnightMs : todayReleaseMs,
     clockText: formatBeijingNow(nowMs),
     timeText: formatBeijingTime(nowMs),
     freezeCountdown: formatDuration(nextFreezeMs - nowMs),
