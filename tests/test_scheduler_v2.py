@@ -1,6 +1,7 @@
 import fcntl
 import io
 import json
+import os
 import threading
 import unittest
 from concurrent.futures import Future
@@ -504,6 +505,52 @@ class ControlAndWork(unittest.TestCase):
         self.assertEqual(r3['status'],'ready')
         self.assertEqual(r3['mode'],'mean_field')
         self.assertEqual(r3['result']['total_groups'],11)
+
+    def test_estimate_parallel_seeds_and_mean_field_threshold(self):
+        for team in range(3,6):
+            self.store.enroll(self.store.invite(team),cutoff(DAY)-2)
+            self.store.submit(team,EXAMPLES['tft' if team%2 else 'allc'],cutoff(DAY)-1)
+        cfg=config_of({'rounds':2,'seed_count':3,'fixed_seeds':[3,7,11],'reference':{'name':'tft'}})
+        manifest=self.store.freeze(DAY,cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(manifest)
+        when=cutoff(DAY,9)
+        self.store.submit(1,EXAMPLES['alld'],when-1)
+        queued=self.store.request_estimate(1,when)
+        self.assertEqual(queued['record']['mode'],'mean_field')
+        serial=run_estimate(self.store,DAY,1,True,parallel=1)
+        self.assertEqual(serial['mode'],'mean_field')
+        # Re-queue team 2 with same new strategy to compare parallel=2 execution end-to-end.
+        self.store.submit(2,EXAMPLES['alld'],when+1)
+        self.store.request_estimate(2,when+2)
+        with patch.dict(os.environ,{'ARENA_PARALLEL':'2'}):
+            work(self.store,True,when+3)
+        with patch('arena.store.now',return_value=when+4):
+            rec2=self.store.console(2)['estimate']['record']
+        self.assertEqual(rec2['status'],'ready')
+        self.assertEqual(rec2['mode'],'mean_field')
+        # Compare parallel=2 directly against serial=1 on team 3 with identical strategy.
+        self.store.submit(3,EXAMPLES['alld'],when+5)
+        self.store.request_estimate(3,when+6)
+        par3=run_estimate(self.store,DAY,3,True,parallel=2)
+        with self.store.tx(True) as db:
+            db.execute("UPDATE estimates SET status='queued',finished=NULL,result=NULL WHERE day=? AND team=3",(DAY,))
+        ser3=run_estimate(self.store,DAY,3,True,parallel=1)
+        self.assertEqual(par3,ser3)
+
+    def test_estimate_timeout_reports_queue_limit_without_consuming_quota(self):
+        manifest=self.store.freeze(DAY,self.cfg,self.rev,cutoff(DAY))
+        self.evaluate_published(manifest)
+        when=cutoff(DAY,9)
+        self.store.request_estimate(1,when)
+        with redirect_stderr(io.StringIO()):
+            res=run_estimate(self.store,DAY,1,True,deadline=0)
+        self.assertIsNone(res)
+        with patch('arena.store.now',return_value=when+1):
+            c1=self.store.console(1)
+        rec=c1['estimate']['record']
+        self.assertEqual(rec['status'],'failed')
+        self.assertIn('并非策略单步超时',rec['error'])
+        self.assertTrue(c1['estimate']['available'])
 
 
 if __name__ == '__main__':

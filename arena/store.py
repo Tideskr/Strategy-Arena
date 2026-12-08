@@ -13,7 +13,7 @@ import time
 
 SH = timezone(timedelta(hours=8), 'Asia/Shanghai')
 TEAM_LIMIT = 47
-ESTIMATE_EXACT_LIMIT = 10
+ESTIMATE_EXACT_LIMIT = 4
 ESTIMATE_CLOSE_OFFSET = 30 * 60_000_000  # 23:30 CST (30 min past 23:00)
 def now():
     return time.time_ns()//1000

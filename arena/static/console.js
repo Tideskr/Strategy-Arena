@@ -393,7 +393,7 @@ function renderEstimate(profile) {
     statusBox.className = 'callout';
     statusBox.replaceChildren(h('span', null,
       h('strong', { text: `${recTag} 已进入今日估榜队列${ahead}。` }),
-      ' 后台每分钟自动调度，通常需 10–60 秒，完成后本页将自动刷新结果。',
+      ' 后台每分钟自动调度，通常需数十秒至数分钟，完成后本页将自动刷新结果。',
     ));
     statusBox.hidden = false;
     grid.hidden = true;

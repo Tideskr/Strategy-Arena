@@ -32,6 +32,7 @@ def eval_scope(path):
     return digest(os.fsencode(Path(path).resolve()))[:24]
 
 _seed_stop = None
+ESTIMATE_LEASE = 25 * 60_000_000  # 25 min cap per estimate (still bounded by 23:45 CST)
 
 
 def _strategy_streams(seed, group, reference):
@@ -123,6 +124,61 @@ def seed_job(path, m, idx, demo, deadline):
     snapshot('result', result)
     return result
 
+def _run_seed_jobs(fn, args, parallel):
+    if parallel<=1 or len(args)<=1:
+        return [fn(*a) for a in args]
+    context=multiprocessing.get_context()
+    stop=context.Event()
+    remaining=iter(enumerate(args))
+    results=[None]*len(args)
+    workers=min(parallel,len(args))
+    with ProcessPoolExecutor(max_workers=workers,mp_context=context,
+                             initializer=_init_seed_worker,initargs=(stop,)) as pool:
+        pending={}
+        try:
+            for idx,arg in islice(remaining,workers):
+                pending[pool.submit(fn,*arg)]=idx
+            while pending:
+                finished,_=wait(pending,return_when=FIRST_COMPLETED)
+                for future in finished:
+                    results[pending.pop(future)]=future.result()
+                for idx,arg in islice(remaining,len(finished)):
+                    pending[pool.submit(fn,*arg)]=idx
+        except BaseException:
+            stop.set()
+            for future in pending:
+                future.cancel()
+            raise
+    return results
+
+def _estimate_seed_job(sources, team, mode, seed, cfg, demo, scope, course, live, ref, snap, deadline):
+    _check_seed_lease(deadline)
+    guests={pid: Guest(src,demo,scope=scope,course=course,
+                       random_states=_strategy_streams(seed,pid,ref) if course else None)
+            for pid,src in sources.items()}
+    with GuestPool(guests,live) as pool:
+        def call(i,a,seed):
+            _check_seed_lease(deadline)
+            return pool.call(i,a,seed)
+        if mode=='exact':
+            res=run(guests,call,seed,cfg,ref_id=REF_ID if ref else None)
+            return dict(
+                exact_scores=res['scores'],
+                score=res['scores'].get(team,0),
+                errors=res['errors'].get(team,{}),
+                ref_score=res['ref_scores'].get(team,0) if ref else None,
+                ref_opp_score=res['ref_opp_scores'].get(team,0) if ref else None,
+            )
+        res=estimate_seed(team,guests,call,seed,cfg,snap['round_snapshots'],
+                          ref_id=REF_ID if ref else None,ref_snapshots=snap.get('ref_snapshots'),
+                          match_error_counts=snap.get('match_error_counts'))
+        return dict(
+            score=res['score'],
+            errors=res['errors'],
+            ref_score=res['ref_score'] if ref else None,
+            ref_opp_score=res['ref_opp_score'] if ref else None,
+        )
+
 def evaluate(store,m,demo,parallel,deadline=None):
     day=m['day']
     students=[int(p) for p,v in m['players'].items() if 'version' in v]
@@ -142,30 +198,7 @@ def evaluate(store,m,demo,parallel,deadline=None):
             raise
     preflight(demo)
     args=[(store.path,m,i,demo,deadline) for i in range(len(m['seeds']))]
-    if parallel==1:
-        results=[seed_job(*a) for a in args]
-    else:
-        context=multiprocessing.get_context()
-        stop=context.Event()
-        remaining=iter(enumerate(args))
-        results=[None]*len(args)
-        with ProcessPoolExecutor(max_workers=parallel,mp_context=context,
-                                 initializer=_init_seed_worker,initargs=(stop,)) as pool:
-            pending={}
-            try:
-                for idx,arg in islice(remaining,parallel):
-                    pending[pool.submit(seed_job,*arg)]=idx
-                while pending:
-                    finished,_=wait(pending,return_when=FIRST_COMPLETED)
-                    for future in finished:
-                        results[pending.pop(future)]=future.result()
-                    for idx,arg in islice(remaining,len(finished)):
-                        pending[pool.submit(seed_job,*arg)]=idx
-            except BaseException:
-                stop.set()
-                for future in pending:
-                    future.cancel()
-                raise
+    results=_run_seed_jobs(seed_job,args,parallel)
     agg=sum if m['config']['aggregation']=='sum' else max
     # Aggregate only after all seeds have finished. No per-seed values go to the public service.
     scores={i:agg([r['scores'].get(str(i),r['scores'].get(i)) for r in results]) for i in students}
@@ -207,7 +240,7 @@ def evaluate(store,m,demo,parallel,deadline=None):
             raise TimeoutError('run no longer active')
     return result
 
-def run_estimate(store, day, team, demo, deadline=None):
+def run_estimate(store, day, team, demo, deadline=None, parallel=1):
     """Execute one queued once-per-day rank estimate for a team against day's frozen roster."""
     with store.tx(True) as db:
         est=db.execute('SELECT * FROM estimates WHERE day=? AND team=?',(day,team)).fetchone()
@@ -275,38 +308,18 @@ def run_estimate(store, day, team, demo, deadline=None):
         preflight(demo)
         scope=None if demo else eval_scope(store.path)
         live=_int_setting('ARENA_MAX_LIVE_GUESTS',52,2,64)
-        def call(i,a,seed):
-            if deadline is not None and now()>=deadline:
-                raise TimeoutError('estimate lease ended')
-            return pool.call(i,a,seed)
-        seed_scores, seed_errors, seed_ref, seed_ref_opp = [], [], [], []
-        exact_scores = []
         course=manifest['config'].get('course',False)
-        for idx,seed in enumerate(manifest['seeds']):
-            if deadline is not None and now()>=deadline:
-                raise TimeoutError('estimate lease ended')
-            guests={pid: Guest(src,demo,scope=scope,course=course,
-                               random_states=_strategy_streams(seed,pid,ref) if course else None)
-                    for pid,src in sources.items()}
-            with GuestPool(guests,live) as pool:
-                if mode=='exact':
-                    res=run(guests,call,seed,manifest['config'],ref_id=REF_ID if ref else None)
-                    exact_scores.append(res['scores'])
-                    seed_scores.append(res['scores'].get(team,0))
-                    seed_errors.append(res['errors'].get(team,{}))
-                    if ref:
-                        seed_ref.append(res['ref_scores'].get(team,0))
-                        seed_ref_opp.append(res['ref_opp_scores'].get(team,0))
-                else:
-                    snap=seed_snaps[idx]
-                    res=estimate_seed(team,guests,call,seed,manifest['config'],snap['round_snapshots'],
-                                      ref_id=REF_ID if ref else None,ref_snapshots=snap.get('ref_snapshots'),
-                                      match_error_counts=snap.get('match_error_counts'))
-                    seed_scores.append(res['score'])
-                    seed_errors.append(res['errors'])
-                    if ref:
-                        seed_ref.append(res['ref_score'])
-                        seed_ref_opp.append(res['ref_opp_score'])
+        args=[
+            (sources,team,mode,seed,manifest['config'],demo,scope,course,live,ref,
+             seed_snaps[idx] if mode=='mean_field' else None,deadline)
+            for idx,seed in enumerate(manifest['seeds'])
+        ]
+        seed_results=_run_seed_jobs(_estimate_seed_job,args,parallel)
+        seed_scores=[r['score'] for r in seed_results]
+        seed_errors=[r['errors'] for r in seed_results]
+        seed_ref=[r['ref_score'] for r in seed_results] if ref else []
+        seed_ref_opp=[r['ref_opp_score'] for r in seed_results] if ref else []
+        exact_scores=[r['exact_scores'] for r in seed_results] if mode=='exact' else []
 
         cfg=manifest['config']
         n_seeds=len(manifest['seeds'])
@@ -356,10 +369,14 @@ def run_estimate(store, day, team, demo, deadline=None):
         return out
     except Exception as exc:
         print(f'estimate failed for {day} team {team}: {type(exc).__name__}',file=sys.stderr)
+        if isinstance(exc,TimeoutError):
+            msg='估榜总耗时超出队列上限（并非策略单步超时），未消耗今日名额，可稍后重试'
+        else:
+            msg=f'估榜执行中断（{type(exc).__name__}），未消耗今日名额，可稍后重试'
         with store.tx(True) as db:
             db.execute("""UPDATE estimates SET status='failed',finished=?,error=?
                 WHERE day=? AND team=? AND status='running'""",
-                (now(),f'估榜执行中断（{type(exc).__name__}），未消耗今日名额，可稍后重试',day,team))
+                (now(),msg,day,team))
         if isinstance(exc,SandboxUnavailable):
             raise
         return None
@@ -549,9 +566,9 @@ def work(store,demo,at=None):
             nxt=db.execute("SELECT team FROM estimates WHERE day=? AND status='queued' ORDER BY created ASC LIMIT 1",(day,)).fetchone()
         if not nxt:
             break
-        est_lease=min(cutoff(day,23)+45*60_000_000, current+10*60_000_000)
+        est_lease=min(cutoff(day,23)+45*60_000_000, current+ESTIMATE_LEASE)
         try:
-            run_estimate(store,day,nxt['team'],demo,est_lease if at is None else None)
+            run_estimate(store,day,nxt['team'],demo,est_lease if at is None else None,parallel=parallel)
         except SandboxUnavailable:
             break
 
